@@ -401,7 +401,7 @@ namespace TaskbarCompanion
 
         private static string TrayText(string name)
         {
-            string text = "Give Pet " + Program.Version + ": " + name;
+            string text = "Give Pet: " + name;
             if (text.Length > 63)
                 text = text.Substring(0, 63);
             return text;

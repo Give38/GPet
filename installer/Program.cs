@@ -12,7 +12,7 @@ namespace GivePet.Setup
     static class Program
     {
         public const string AppName = "Give Pet";
-        public const string AppVersion = "0.0.1";
+        public const string AppVersion = "0.0.2";
         public const string Publisher = "Give38";
         public const string ExeName = "GPet.exe";
         public const string UninstallerName = "uninstall.exe";
@@ -229,7 +229,7 @@ namespace GivePet.Setup
             {
                 if (key == null)
                     return;
-                key.SetValue("DisplayName", AppName + " " + AppVersion);
+                key.SetValue("DisplayName", AppName);
                 key.SetValue("DisplayVersion", AppVersion);
                 key.SetValue("Publisher", Publisher);
                 key.SetValue("InstallLocation", InstallDir);
@@ -282,7 +282,7 @@ namespace GivePet.Setup
 
         public SetupForm()
         {
-            Text = Program.AppName + " " + Program.AppVersion;
+            Text = Program.AppName;
             ClientSize = new Size(470, 300);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
@@ -291,7 +291,7 @@ namespace GivePet.Setup
             Font = new Font("Segoe UI", 9f);
 
             Label title = new Label();
-            title.Text = "Give Pet " + Program.AppVersion;
+            title.Text = "Give Pet";
             title.Font = new Font("Segoe UI", 16f, FontStyle.Bold);
             title.SetBounds(24, 18, 420, 34);
             Controls.Add(title);
@@ -364,7 +364,7 @@ namespace GivePet.Setup
                 Program.Install(autostart.Checked, desktopShortcut.Checked);
                 status.Text = "Готово";
                 MessageBox.Show(
-                    "Give Pet " + Program.AppVersion + " установлен.",
+                    "Give Pet установлен.",
                     Program.AppName, MessageBoxButtons.OK,
                     MessageBoxIcon.Information);
 
