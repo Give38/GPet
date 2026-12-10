@@ -119,6 +119,16 @@ dist\gpet.json            настройки рядом с exe (в git не хр
 60–90 px, 10 % на «посидеть» 5 с, 30 % на разворот у стены/края потолка, падение
 с гравитацией и отскоком.
 
+## Репозиторий
+
+Исходники: https://github.com/Give38/GPet
+
+```powershell
+git clone https://github.com/Give38/GPet.git
+cd GPet
+powershell -ExecutionPolicy Bypass -File .\build.ps1
+```
+
 ## Если что-то не так
 
 - **«Не удалось запустить Give Pet»** — проверьте путь `profile` в `gpet.json`;
