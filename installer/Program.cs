@@ -4,6 +4,7 @@ using System.Drawing;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -12,7 +13,7 @@ namespace GivePet.Setup
     static class Program
     {
         public const string AppName = "Give Pet";
-        public const string AppVersion = "0.2.3";
+        public const string AppVersion = "0.2.4";
         public const string Publisher = "Give38";
         public const string ExeName = "GPet.exe";
         public const string UninstallerName = "uninstall.exe";
@@ -64,6 +65,13 @@ namespace GivePet.Setup
                 else if (arg == "/silent" || arg == "-silent" || arg == "/s")
                     silent = true;
             }
+
+            // Копия установщика в папке установки называется uninstall.exe:
+            // запуск такого файла без ключей — это удаление, а не установка.
+            string selfName = Path.GetFileName(Application.ExecutablePath);
+            if (string.Equals(selfName, UninstallerName,
+                    StringComparison.OrdinalIgnoreCase))
+                uninstall = true;
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -172,17 +180,41 @@ namespace GivePet.Setup
             DeleteFile(Path.Combine(StartMenuDir, AppName + ".lnk"));
             DeleteFile(Path.Combine(DesktopDir, AppName + ".lnk"));
 
-            ProcessStartInfo info = new ProcessStartInfo("cmd.exe",
-                "/c ping 127.0.0.1 -n 3 > nul & rmdir /s /q \"" + dir + "\"");
-            info.CreateNoWindow = true;
-            info.WindowStyle = ProcessWindowStyle.Hidden;
-            Process.Start(info);
-
             if (!silent)
             {
                 MessageBox.Show("Give Pet удалён.", AppName,
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
+
+            DeleteInstallFolder(dir);
+        }
+
+        private static void DeleteInstallFolder(string dir)
+        {
+            string script = Path.Combine(Path.GetTempPath(),
+                "gpet-uninstall.cmd");
+
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("@echo off");
+            sb.AppendLine("ping 127.0.0.1 -n 3 > nul");
+            sb.AppendLine("set tries=0");
+            sb.AppendLine(":retry");
+            sb.AppendLine("rmdir /s /q \"" + dir + "\" >nul 2>&1");
+            sb.AppendLine("if not exist \"" + dir + "\" goto done");
+            sb.AppendLine("set /a tries+=1");
+            sb.AppendLine("if %tries% GEQ 15 goto done");
+            sb.AppendLine("ping 127.0.0.1 -n 2 >nul");
+            sb.AppendLine("goto retry");
+            sb.AppendLine(":done");
+            sb.AppendLine("del \"%~f0\"");
+
+            File.WriteAllText(script, sb.ToString(), Encoding.Default);
+
+            ProcessStartInfo info = new ProcessStartInfo("cmd.exe",
+                "/c \"" + script + "\"");
+            info.CreateNoWindow = true;
+            info.WindowStyle = ProcessWindowStyle.Hidden;
+            Process.Start(info);
         }
 
         private static void DeleteFile(string path)
