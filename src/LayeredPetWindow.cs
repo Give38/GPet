@@ -12,6 +12,8 @@ namespace TaskbarCompanion
     sealed class LayeredPetWindow : NativeWindow, IDisposable
     {
         private const double DropProbability = 0.3;
+        private const double IdleAnimChance = 0.3;
+        private const double LandingFrameMs = 140.0;
 
         public event Action RightClicked;
 
@@ -40,6 +42,8 @@ namespace TaskbarCompanion
         private string mode = "stand";
         private string anim = "stand";
         private double animStart;
+        private bool staticPose;
+        private int staticFrame;
         private double nextDecision;
         private double stateUntil;
 
@@ -196,6 +200,7 @@ namespace TaskbarCompanion
             mode = "stand";
             anim = "stand";
             animStart = Now;
+            staticPose = false;
             nextDecision = Now + 1500.0;
 
             Present(Now);
@@ -440,6 +445,15 @@ namespace TaskbarCompanion
                         UpdateLinearMove(now);
                     else if (mode == "fall")
                         UpdateFall(now, dt);
+                    else if (mode == "land")
+                    {
+                        AnimClip fallClip = profile.Get("fall");
+                        double landDuration = fallClip != null && fallClip.Count > 1
+                            ? (fallClip.Count - 1) * LandingFrameMs
+                            : 0.0;
+                        if (now - animStart >= landDuration)
+                            SetStand();
+                    }
                     else if (mode == "sit" || mode == "greet")
                     {
                         if (now >= stateUntil)
@@ -490,6 +504,21 @@ namespace TaskbarCompanion
 
             flyVy += gravity * dt;
             if (flyVy > maxFall) flyVy = maxFall;
+
+            // Вверх по инерции — кадр прыжка, вниз — кадр падения.
+            if (flyVy < 0)
+            {
+                if (anim != "jump")
+                {
+                    DebugLog("air: jump");
+                    SetAnim("jump");
+                }
+            }
+            else if (anim != "fall")
+            {
+                DebugLog("air: fall");
+                SetAnim("fall");
+            }
 
             x += flyVx * dt;
             y += flyVy * dt;
@@ -713,22 +742,37 @@ namespace TaskbarCompanion
         private void Land(double now)
         {
             DebugLog("land x=" + Math.Round(x) + " y=" + Math.Round(y));
-            mode = "stand";
-            SetAnim("stand");
-            nextDecision = now + 800.0 + random.Next(0, 900);
+
+            AnimClip fallClip = profile.Get("fall");
+            if (fallClip != null && fallClip.Count > 1)
+            {
+                // Первый кадр — полёт, остальные проигрываются при приземлении.
+                DebugLog("landing frames: " + (fallClip.Count - 1));
+                mode = "land";
+                SetAnim("fall");
+                return;
+            }
+            SetStand();
         }
 
         private void SetStand()
         {
             mode = "stand";
-            SetAnim("stand");
+            bool animate = random.NextDouble() < IdleAnimChance;
+            DebugLog("stand: " + (animate ? "animation" : "still"));
+            if (animate)
+                SetAnim("stand");
+            else
+                SetPose("stand", 0);
             nextDecision = Now + 2000.0 + random.Next(0, 1000);
         }
 
         private void SetIdle(string poseAnim)
         {
+            // Стоим на месте неподвижно, чтобы не «карабкаться» без движения.
             mode = "stand";
-            SetAnim(poseAnim);
+            DebugLog("idle pose: " + poseAnim);
+            SetPose(poseAnim, 0);
             nextDecision = Now + 2000.0 + random.Next(0, 1000);
         }
 
@@ -736,6 +780,17 @@ namespace TaskbarCompanion
         {
             anim = name;
             animStart = Now;
+            staticPose = false;
+            lastFrame = -1;
+            lastAnimKey = null;
+        }
+
+        private void SetPose(string name, int frame)
+        {
+            anim = name;
+            animStart = Now;
+            staticPose = true;
+            staticFrame = frame;
             lastFrame = -1;
             lastAnimKey = null;
         }
@@ -810,15 +865,39 @@ namespace TaskbarCompanion
             if (count < 1) count = 1;
 
             int frame;
-            if (mode == "drag")
+            if (staticPose)
             {
+                frame = staticFrame;
+                if (frame >= count) frame = count - 1;
+                if (frame < 0) frame = 0;
+            }
+            else if (mode == "drag")
+            {
+                frame = 0;
+            }
+            else if (mode == "land")
+            {
+                int landingFrames = Math.Max(1, count - 1);
+                double landDuration = landingFrames * LandingFrameMs;
+                double landPos = t / landDuration;
+                if (landPos >= 1.0)
+                    frame = count - 1;
+                else
+                    frame = 1 + (int)Math.Floor(landPos * landingFrames);
+                if (frame >= count) frame = count - 1;
+            }
+            else if (anim == "fall")
+            {
+                // В полёте — только первый кадр.
                 frame = 0;
             }
             else
             {
                 double duration = clip.DurationMs > 1 ? clip.DurationMs : 1000.0;
+                if (anim == "stand")
+                    duration *= 2.0;
                 double pos = t * count / duration;
-                bool loop = mode != "greet";
+                bool loop = mode != "greet" && anim != "jump";
                 if (loop)
                 {
                     frame = ((int)Math.Floor(pos)) % count;
