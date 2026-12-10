@@ -22,6 +22,8 @@ namespace TaskbarCompanion
 
         public static UpdateInfo FindLatest()
         {
+            PrepareTls();
+
             HttpWebRequest request = (HttpWebRequest)WebRequest.Create(
                 LatestReleaseUrl);
             request.UserAgent = "GivePet-Updater";
@@ -73,6 +75,19 @@ namespace TaskbarCompanion
             }
         }
 
+        private static void PrepareTls()
+        {
+            try
+            {
+                // GitHub требует TLS 1.2, а в .NET по умолчанию может быть старее.
+                ServicePointManager.SecurityProtocol =
+                    (SecurityProtocolType)3072;
+            }
+            catch
+            {
+            }
+        }
+
         public static bool IsNewer(string candidate, string current)
         {
             int[] left = ParseVersion(candidate);
@@ -108,6 +123,8 @@ namespace TaskbarCompanion
 
         public static string Download(UpdateInfo info)
         {
+            PrepareTls();
+
             if (string.IsNullOrEmpty(info.DownloadUrl))
                 throw new InvalidOperationException(
                     "В релизе нет файла обновления.");
