@@ -8,6 +8,7 @@ using System.IO;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace TaskbarCompanion
 {
@@ -347,6 +348,12 @@ namespace TaskbarCompanion
             dragMonitors.Click += delegate { ToggleDragMonitors(); };
             menu.Items.Add(dragMonitors);
 
+            ToolStripMenuItem autostart = new ToolStripMenuItem(
+                "Запускать при старте Windows");
+            autostart.Checked = IsAutostartEnabled();
+            autostart.Click += delegate { ToggleAutostart(); };
+            menu.Items.Add(autostart);
+
             menu.Items.Add(new ToolStripSeparator());
 
             ToolStripMenuItem openFolder = new ToolStripMenuItem(
@@ -420,6 +427,54 @@ namespace TaskbarCompanion
         {
             config.DragMonitors = !config.DragMonitors;
             SaveConfig();
+        }
+
+        private const string RunKeyPath =
+            @"Software\Microsoft\Windows\CurrentVersion\Run";
+        private const string RunValueName = "Give Pet";
+
+        private static bool IsAutostartEnabled()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunKeyPath))
+                {
+                    return key != null && key.GetValue(RunValueName) != null;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private void ToggleAutostart()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.CreateSubKey(RunKeyPath))
+                {
+                    if (key == null)
+                        return;
+
+                    if (IsAutostartEnabled())
+                    {
+                        key.DeleteValue(RunValueName, false);
+                    }
+                    else
+                    {
+                        key.SetValue(RunValueName,
+                            "\"" + Application.ExecutablePath + "\"");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(
+                    "Не удалось изменить автозапуск.\r\n\r\n" + ex.Message,
+                    Program.AppName, MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+            }
         }
 
         private void CheckForUpdates()

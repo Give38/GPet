@@ -24,7 +24,6 @@ if (-not (Test-Path $csc)) {
 
 $icon = Join-Path $dist "gpet.ico"
 $appExe = Join-Path $dist "GPet.exe"
-$readme = Join-Path $root "README.md"
 $setupExe = Join-Path $dist ("GPetSetup-" + $setupVersion + ".exe")
 $sources = (Get-ChildItem (Join-Path $root "installer\*.cs")).FullName
 
@@ -37,7 +36,6 @@ $argsList = @(
     ("/win32icon:" + $icon),
     ("/out:" + $setupExe),
     ("/resource:" + $appExe + ",GPet.exe"),
-    ("/resource:" + $readme + ",README.md"),
     "/r:System.dll",
     "/r:System.Core.dll",
     "/r:System.Drawing.dll",

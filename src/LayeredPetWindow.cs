@@ -16,6 +16,7 @@ namespace TaskbarCompanion
         private const double WallGrabChance = 0.3;
         private const double CeilingGrabChance = 0.2;
         private const double IdleAnimChance = 0.3;
+        private const double TurnChance = 0.1;
         private const double LandingFrameMs = 140.0;
 
         public event Action RightClicked;
@@ -633,6 +634,9 @@ namespace TaskbarCompanion
             bool touchLeft = x <= tolerance;
             bool touchRight = x + width >= work.Width - tolerance;
 
+            // Иногда разворачиваемся на полу или потолке.
+            bool wantTurn = random.NextDouble() < TurnChance;
+
             if (touchTop && touchLeft)
             {
                 direction = 1;
@@ -648,6 +652,8 @@ namespace TaskbarCompanion
             if (touchTop)
             {
                 double distance = RandomBetween(60, 90) * scale;
+                if (wantTurn)
+                    direction = -direction;
                 double nextX = x + direction * distance;
                 if (nextX < 0 || nextX > work.Width - width)
                 {
@@ -680,7 +686,7 @@ namespace TaskbarCompanion
                     Sit(now);
                     return;
                 }
-                if (random.NextDouble() < 0.10)
+                if (wantTurn)
                     direction = -direction;
                 Walk(now);
                 return;
@@ -698,7 +704,8 @@ namespace TaskbarCompanion
 
             if (targetX < minX || targetX > maxX)
             {
-                if (random.NextDouble() < 0.3)
+                // Как в DPet: чаще разворачиваемся, чем доходим до стены.
+                if (random.NextDouble() < 0.7)
                 {
                     direction = -direction;
                     targetX = x + direction * distance;

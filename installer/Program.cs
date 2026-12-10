@@ -12,12 +12,12 @@ namespace GivePet.Setup
     static class Program
     {
         public const string AppName = "Give Pet";
-        public const string AppVersion = "0.2.2";
+        public const string AppVersion = "0.2.3";
         public const string Publisher = "Give38";
         public const string ExeName = "GPet.exe";
         public const string UninstallerName = "uninstall.exe";
 
-        public static string InstallDir
+        public static string DefaultInstallDir
         {
             get
             {
@@ -28,9 +28,9 @@ namespace GivePet.Setup
             }
         }
 
-        public static string AppPath
+        public static string AppPathIn(string dir)
         {
-            get { return Path.Combine(InstallDir, ExeName); }
+            return Path.Combine(dir, ExeName);
         }
 
         private static string StartMenuDir
@@ -77,7 +77,7 @@ namespace GivePet.Setup
                 }
                 if (silent)
                 {
-                    Install(false, false);
+                    Install(DefaultInstallDir, false, false);
                     return;
                 }
                 Application.Run(new SetupForm());
@@ -92,15 +92,29 @@ namespace GivePet.Setup
             }
         }
 
-        public static void Install(bool autostart, bool desktopShortcut)
+        public static void Install(string dir, bool autostart,
+            bool desktopShortcut)
         {
-            Directory.CreateDirectory(InstallDir);
-            ExtractResource(ExeName, AppPath, true);
-            ExtractResource("README.md", Path.Combine(InstallDir, "README.md"),
-                false);
-            Directory.CreateDirectory(Path.Combine(InstallDir, "models"));
+            dir = Path.GetFullPath(dir);
+            Directory.CreateDirectory(dir);
 
-            string uninstaller = Path.Combine(InstallDir, UninstallerName);
+            string appPath = AppPathIn(dir);
+            ExtractResource(ExeName, appPath, true);
+
+            // README рядом с приложением не нужен (в т.ч. остался от старых версий).
+            try
+            {
+                string readme = Path.Combine(dir, "README.md");
+                if (File.Exists(readme))
+                    File.Delete(readme);
+            }
+            catch
+            {
+            }
+
+            Directory.CreateDirectory(Path.Combine(dir, "models"));
+
+            string uninstaller = Path.Combine(dir, UninstallerName);
             string self = Application.ExecutablePath;
             if (!string.Equals(Path.GetFullPath(self),
                     Path.GetFullPath(uninstaller),
@@ -108,17 +122,19 @@ namespace GivePet.Setup
                 File.Copy(self, uninstaller, true);
 
             CreateShortcut(Path.Combine(StartMenuDir, AppName + ".lnk"),
-                AppPath, InstallDir);
+                appPath, dir);
             if (desktopShortcut)
                 CreateShortcut(Path.Combine(DesktopDir, AppName + ".lnk"),
-                    AppPath, InstallDir);
+                    appPath, dir);
 
-            SetAutostart(autostart);
-            WriteUninstallEntry(uninstaller);
+            SetAutostart(autostart, appPath);
+            WriteUninstallEntry(uninstaller, dir, appPath);
         }
 
         public static void Uninstall(bool silent)
         {
+            string dir = Path.GetDirectoryName(Application.ExecutablePath);
+
             if (!silent)
             {
                 DialogResult answer = MessageBox.Show(
@@ -141,7 +157,7 @@ namespace GivePet.Setup
                 }
             }
 
-            SetAutostart(false);
+            SetAutostart(false, "");
 
             try
             {
@@ -156,7 +172,6 @@ namespace GivePet.Setup
             DeleteFile(Path.Combine(StartMenuDir, AppName + ".lnk"));
             DeleteFile(Path.Combine(DesktopDir, AppName + ".lnk"));
 
-            string dir = InstallDir;
             ProcessStartInfo info = new ProcessStartInfo("cmd.exe",
                 "/c ping 127.0.0.1 -n 3 > nul & rmdir /s /q \"" + dir + "\"");
             info.CreateNoWindow = true;
@@ -208,7 +223,7 @@ namespace GivePet.Setup
             }
         }
 
-        private static void SetAutostart(bool enabled)
+        private static void SetAutostart(bool enabled, string appPath)
         {
             using (RegistryKey run = Registry.CurrentUser.CreateSubKey(
                 @"Software\Microsoft\Windows\CurrentVersion\Run"))
@@ -216,13 +231,14 @@ namespace GivePet.Setup
                 if (run == null)
                     return;
                 if (enabled)
-                    run.SetValue(AppName, "\"" + AppPath + "\"");
+                    run.SetValue(AppName, "\"" + appPath + "\"");
                 else
                     run.DeleteValue(AppName, false);
             }
         }
 
-        private static void WriteUninstallEntry(string uninstaller)
+        private static void WriteUninstallEntry(string uninstaller,
+            string dir, string appPath)
         {
             using (RegistryKey key = Registry.CurrentUser.CreateSubKey(
                 @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Give Pet"))
@@ -232,8 +248,8 @@ namespace GivePet.Setup
                 key.SetValue("DisplayName", AppName);
                 key.SetValue("DisplayVersion", AppVersion);
                 key.SetValue("Publisher", Publisher);
-                key.SetValue("InstallLocation", InstallDir);
-                key.SetValue("DisplayIcon", AppPath + ",0");
+                key.SetValue("InstallLocation", dir);
+                key.SetValue("DisplayIcon", appPath + ",0");
                 key.SetValue("UninstallString",
                     "\"" + uninstaller + "\" /uninstall");
                 key.SetValue("QuietUninstallString",
@@ -279,6 +295,7 @@ namespace GivePet.Setup
         private readonly Button install;
         private readonly Button cancel;
         private readonly Label status;
+        private readonly TextBox pathBox;
 
         public SetupForm()
         {
@@ -302,33 +319,44 @@ namespace GivePet.Setup
             subtitle.SetBounds(26, 52, 420, 20);
             Controls.Add(subtitle);
 
-            Label path = new Label();
-            path.Text = "Папка установки:\r\n" + Program.InstallDir;
-            path.SetBounds(26, 84, 420, 34);
-            Controls.Add(path);
+            Label pathLabel = new Label();
+            pathLabel.Text = "Папка установки:";
+            pathLabel.SetBounds(26, 84, 300, 20);
+            Controls.Add(pathLabel);
+
+            pathBox = new TextBox();
+            pathBox.Text = Program.DefaultInstallDir;
+            pathBox.SetBounds(26, 104, 350, 23);
+            Controls.Add(pathBox);
+
+            Button browse = new Button();
+            browse.Text = "Обзор...";
+            browse.SetBounds(384, 103, 84, 25);
+            browse.Click += delegate { BrowseInstallDir(); };
+            Controls.Add(browse);
 
             Label note = new Label();
             note.Text = "Модели в установщик не входят: после установки положите " +
                 "файлы модели\r\n(*.json и *.png) в папку models.";
             note.ForeColor = Color.FromArgb(120, 120, 120);
-            note.SetBounds(26, 122, 430, 34);
+            note.SetBounds(26, 134, 430, 34);
             Controls.Add(note);
 
             autostart = new CheckBox();
             autostart.Text = "Запускать при входе в Windows";
-            autostart.SetBounds(26, 160, 320, 22);
+            autostart.SetBounds(26, 166, 320, 22);
             Controls.Add(autostart);
 
             desktopShortcut = new CheckBox();
             desktopShortcut.Text = "Создать ярлык на рабочем столе";
             desktopShortcut.Checked = true;
-            desktopShortcut.SetBounds(26, 184, 320, 22);
+            desktopShortcut.SetBounds(26, 190, 320, 22);
             Controls.Add(desktopShortcut);
 
             launch = new CheckBox();
             launch.Text = "Запустить Give Pet";
             launch.Checked = true;
-            launch.SetBounds(26, 208, 320, 22);
+            launch.SetBounds(26, 214, 320, 22);
             Controls.Add(launch);
 
             status = new Label();
@@ -352,8 +380,27 @@ namespace GivePet.Setup
             CancelButton = cancel;
         }
 
+        private void BrowseInstallDir()
+        {
+            using (FolderBrowserDialog dialog = new FolderBrowserDialog())
+            {
+                dialog.Description = "Куда установить Give Pet";
+                dialog.SelectedPath = pathBox.Text;
+                if (dialog.ShowDialog(this) == DialogResult.OK)
+                    pathBox.Text = dialog.SelectedPath;
+            }
+        }
+
         private void OnInstall(object sender, EventArgs e)
         {
+            string dir = pathBox.Text.Trim();
+            if (string.IsNullOrEmpty(dir))
+            {
+                MessageBox.Show("Укажите папку установки.", Program.AppName,
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
             install.Enabled = false;
             cancel.Enabled = false;
             status.Text = "Установка...";
@@ -361,7 +408,7 @@ namespace GivePet.Setup
 
             try
             {
-                Program.Install(autostart.Checked, desktopShortcut.Checked);
+                Program.Install(dir, autostart.Checked, desktopShortcut.Checked);
                 status.Text = "Готово";
                 MessageBox.Show(
                     "Give Pet установлен.",
@@ -372,7 +419,7 @@ namespace GivePet.Setup
                 {
                     try
                     {
-                        Process.Start(Program.AppPath);
+                        Process.Start(Program.AppPathIn(dir));
                     }
                     catch
                     {
