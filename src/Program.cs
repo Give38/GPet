@@ -364,6 +364,11 @@ namespace TaskbarCompanion
             };
             menu.Items.Add(openFolder);
 
+            ToolStripMenuItem updates = new ToolStripMenuItem(
+                "Проверить обновления");
+            updates.Click += delegate { CheckForUpdates(); };
+            menu.Items.Add(updates);
+
             menu.Items.Add(new ToolStripSeparator());
 
             ToolStripMenuItem exit = new ToolStripMenuItem("Выход");
@@ -415,6 +420,57 @@ namespace TaskbarCompanion
         {
             config.DragMonitors = !config.DragMonitors;
             SaveConfig();
+        }
+
+        private void CheckForUpdates()
+        {
+            Cursor previous = Cursor.Current;
+            Cursor.Current = Cursors.WaitCursor;
+
+            try
+            {
+                UpdateInfo info = UpdateChecker.FindLatest();
+                if (info == null || string.IsNullOrEmpty(info.Version))
+                {
+                    MessageBox.Show(
+                        "Не удалось проверить обновления.",
+                        Program.AppName, MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning);
+                    return;
+                }
+
+                if (!UpdateChecker.IsNewer(info.Version, Program.Version))
+                {
+                    MessageBox.Show(
+                        "У вас последняя версия: " + Program.Version + ".",
+                        Program.AppName, MessageBoxButtons.OK,
+                        MessageBoxIcon.Information);
+                    return;
+                }
+
+                DialogResult answer = MessageBox.Show(
+                    "Доступна версия " + info.Version + " (у вас " +
+                    Program.Version + ").\r\n\r\nОбновить сейчас?",
+                    Program.AppName, MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Question);
+                if (answer != DialogResult.Yes)
+                    return;
+
+                string file = UpdateChecker.Download(info);
+                UpdateChecker.ApplyAndRestart(file, Application.ExecutablePath);
+                ExitThread();
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(
+                    "Не удалось проверить обновления.\r\n\r\n" + ex.Message,
+                    Program.AppName, MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+            }
+            finally
+            {
+                Cursor.Current = previous;
+            }
         }
 
         private void SaveConfig()
