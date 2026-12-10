@@ -12,6 +12,8 @@ namespace TaskbarCompanion
     sealed class LayeredPetWindow : NativeWindow, IDisposable
     {
         private const double DropProbability = 0.3;
+        private const double WallGrabChance = 0.3;
+        private const double CeilingGrabChance = 0.2;
         private const double IdleAnimChance = 0.3;
         private const double LandingFrameMs = 140.0;
 
@@ -526,20 +528,38 @@ namespace TaskbarCompanion
             double maxX = Math.Max(0, work.Width - width);
             if (x < 0)
             {
+                if (random.NextDouble() < WallGrabChance)
+                {
+                    GrabWall(-1, now);
+                    return;
+                }
                 x = 0;
                 if (flyVx < 0) flyVx = -flyVx * 0.5;
                 direction = 1;
+                DebugLog("bounce wall -1");
             }
             else if (x > maxX)
             {
+                if (random.NextDouble() < WallGrabChance)
+                {
+                    GrabWall(1, now);
+                    return;
+                }
                 x = maxX;
                 if (flyVx > 0) flyVx = -flyVx * 0.5;
                 direction = -1;
+                DebugLog("bounce wall 1");
             }
             if (y < 0)
             {
+                if (random.NextDouble() < CeilingGrabChance)
+                {
+                    GrabCeiling(now);
+                    return;
+                }
                 y = 0;
                 if (flyVy < 0) flyVy = -flyVy * 0.4;
+                DebugLog("bounce ceiling");
             }
 
             double floor = work.Height - height;
@@ -716,10 +736,13 @@ namespace TaskbarCompanion
 
         private void Sit(double now)
         {
-            DebugLog("sit 5s at x=" + Math.Round(x));
+            AnimClip clip = profile.Get("sit");
+            double animMs = clip != null ? Math.Max(100.0, clip.Count * 100.0) : 100.0;
+
+            DebugLog("sit: " + Math.Round(animMs) + " ms animation + 5 s hold");
             mode = "sit";
             SetAnim("sit");
-            stateUntil = now + 5000.0;
+            stateUntil = now + animMs + 5000.0;
             nextDecision = stateUntil;
         }
 
@@ -769,11 +792,27 @@ namespace TaskbarCompanion
 
         private void SetIdle(string poseAnim)
         {
-            // Стоим на месте неподвижно, чтобы не «карабкаться» без движения.
+            // Стоим на месте неподвижно, замирая на том кадре, где остановились.
+            int frame = CurrentAnimationFrame();
             mode = "stand";
-            DebugLog("idle pose: " + poseAnim);
-            SetPose(poseAnim, 0);
+            DebugLog("idle pose: " + poseAnim + " frame " + frame);
+            SetPose(poseAnim, frame);
             nextDecision = Now + 2000.0 + random.Next(0, 1000);
+        }
+
+        private int CurrentAnimationFrame()
+        {
+            AnimClip clip = profile.Get(anim);
+            if (clip == null || clip.Count < 1)
+                return 0;
+
+            int count = clip.Count;
+            double duration = clip.DurationMs > 1 ? clip.DurationMs : 1000.0;
+            double t = Now - animStart;
+            if (t < 0) t = 0;
+
+            double pos = t * count / duration;
+            return ((int)Math.Floor(pos)) % count;
         }
 
         private void SetAnim(string name)
@@ -896,8 +935,10 @@ namespace TaskbarCompanion
                 double duration = clip.DurationMs > 1 ? clip.DurationMs : 1000.0;
                 if (anim == "stand")
                     duration *= 2.0;
+                if (mode == "sit")
+                    duration = Math.Max(100.0, count * 100.0);
                 double pos = t * count / duration;
-                bool loop = mode != "greet" && anim != "jump";
+                bool loop = mode != "greet" && mode != "sit" && anim != "jump";
                 if (loop)
                 {
                     frame = ((int)Math.Floor(pos)) % count;
@@ -1011,13 +1052,7 @@ namespace TaskbarCompanion
             double nx = cursor.X - work.Left - grabX;
             double ny = cursor.Y - work.Top - grabY;
 
-            double maxX = Math.Max(0, work.Width - width);
-            double maxY = Math.Max(0, work.Height - height);
-            if (nx < 0) nx = 0;
-            if (nx > maxX) nx = maxX;
-            if (ny < 0) ny = 0;
-            if (ny > maxY) ny = maxY;
-
+            // Во время перетаскивания можно выходить за края экрана.
             double dx = nx - x;
             double dy = ny - y;
             x = nx;
@@ -1077,7 +1112,40 @@ namespace TaskbarCompanion
 
             if (Math.Abs(vx) > 60) direction = vx > 0 ? 1 : -1;
 
+            // После отпускания питомец возвращается в границы экрана.
+            double maxX = Math.Max(0, work.Width - width);
+            if (x < 0) x = 0;
+            else if (x > maxX) x = maxX;
+
             double floor = work.Height - height;
+            if (y < 0) y = 0;
+            else if (y > floor) y = floor;
+
+            double tolerance = 6.0 * scale;
+            bool touchTop = y <= tolerance;
+            bool touchLeft = x <= tolerance;
+            bool touchRight = x + width >= work.Width - tolerance;
+
+            // Если отпустили у стены или потолка — цепляемся и ползём.
+            if (touchTop)
+            {
+                GrabCeiling(now);
+                Present(now);
+                return;
+            }
+            if (touchLeft)
+            {
+                GrabWall(-1, now);
+                Present(now);
+                return;
+            }
+            if (touchRight)
+            {
+                GrabWall(1, now);
+                Present(now);
+                return;
+            }
+
             if (y >= floor - 0.5 && Math.Abs(vy) < 40 && Math.Abs(vx) < 40)
             {
                 SetStand();
@@ -1091,6 +1159,40 @@ namespace TaskbarCompanion
             flyVy = vy;
             bounced = false;
             Present(now);
+        }
+
+        private void GrabWall(int side, double now)
+        {
+            double maxX = Math.Max(0, work.Width - width);
+            double floor = work.Height - height;
+
+            x = side < 0 ? 0 : maxX;
+            if (y < 0) y = 0;
+            if (y > floor) y = floor;
+
+            flyVx = 0;
+            flyVy = 0;
+            bounced = false;
+            direction = side < 0 ? -1 : 1;
+
+            DebugLog("grab wall " + side + " y=" + Math.Round(y));
+            Climb(now);
+        }
+
+        private void GrabCeiling(double now)
+        {
+            double maxX = Math.Max(0, work.Width - width);
+
+            if (x < 0) x = 0;
+            if (x > maxX) x = maxX;
+            y = 0;
+
+            flyVx = 0;
+            flyVy = 0;
+            bounced = false;
+
+            DebugLog("grab ceiling x=" + Math.Round(x));
+            Crawl(now);
         }
 
         protected override void WndProc(ref Message m)
