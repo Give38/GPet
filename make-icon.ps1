@@ -81,70 +81,60 @@ function New-FallbackBitmap([int]$size) {
     }
     $bg.Dispose()
 
-    $hand = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 240, 138, 93))
-    $handPen = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(255, 240, 138, 93))
-    $handPen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
-    $handPen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
+    $orange = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 240, 138, 93))
+    $cream = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 247, 234, 216))
+    $dark = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 24, 24, 28))
+    $orangePen = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(255, 240, 138, 93))
+    $orangePen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
+    $orangePen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
 
-    # Запястье
-    $handPen.Width = [single](16 * $f)
-    $g.DrawLine($handPen, [single](14 * $f), [single](86 * $f), [single](40 * $f), [single](86 * $f))
+    # Панель задач
+    $bar = New-RoundedRectPath (16 * $f) (92 * $f) (96 * $f) (10 * $f) (5 * $f)
+    $barBrush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 58, 58, 68))
+    $g.FillPath($barBrush, $bar)
+    $barBrush.Dispose()
+    $bar.Dispose()
 
-    # Ладонь
-    $g.FillEllipse($hand, [single](34 * $f), [single](68 * $f), [single](58 * $f), [single](27 * $f))
+    # Хвост
+    $orangePen.Width = [single](9 * $f)
+    $g.DrawBezier($orangePen, (80 * $f), (90 * $f), (99 * $f), (94 * $f),
+        (109 * $f), (78 * $f), (99 * $f), (64 * $f))
 
-    # Пальцы
-    $handPen.Width = [single](8.5 * $f)
-    $g.DrawLine($handPen, [single](86 * $f), [single](75 * $f), [single](112 * $f), [single](63 * $f))
-    $g.DrawLine($handPen, [single](88 * $f), [single](83 * $f), [single](116 * $f), [single](79 * $f))
+    # Тело
+    $g.FillEllipse($orange, (42 * $f), (56 * $f), (44 * $f), (42 * $f))
 
-    $handPen.Width = [single](7.5 * $f)
-    $g.DrawLine($handPen, [single](86 * $f), [single](91 * $f), [single](110 * $f), [single](96 * $f))
+    # Уши
+    $leftEar = [System.Drawing.PointF[]]@(
+        (New-Object System.Drawing.PointF -ArgumentList (47 * $f), (38 * $f)),
+        (New-Object System.Drawing.PointF -ArgumentList (51 * $f), (14 * $f)),
+        (New-Object System.Drawing.PointF -ArgumentList (64 * $f), (30 * $f))
+    )
+    $rightEar = [System.Drawing.PointF[]]@(
+        (New-Object System.Drawing.PointF -ArgumentList (81 * $f), (38 * $f)),
+        (New-Object System.Drawing.PointF -ArgumentList (77 * $f), (14 * $f)),
+        (New-Object System.Drawing.PointF -ArgumentList (64 * $f), (30 * $f))
+    )
+    $g.FillPolygon($orange, $leftEar)
+    $g.FillPolygon($orange, $rightEar)
 
-    # Большой палец
-    $handPen.Width = [single](10 * $f)
-    $g.DrawLine($handPen, [single](47 * $f), [single](71 * $f), [single](34 * $f), [single](50 * $f))
+    # Голова
+    $g.FillEllipse($orange, (45 * $f), (25 * $f), (38 * $f), (38 * $f))
 
-    $handPen.Dispose()
-    $hand.Dispose()
+    # Лапы
+    $g.FillEllipse($cream, (45 * $f), (87 * $f), (17 * $f), (11 * $f))
+    $g.FillEllipse($cream, (66 * $f), (87 * $f), (17 * $f), (11 * $f))
 
-    # Просветы между пальцами
-    if ($size -ge 32) {
-        $gapPen = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(255, 28, 28, 32)), ([single](2.5 * $f))
-        $gapPen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
-        $gapPen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
-        $g.DrawLine($gapPen, [single](101 * $f), [single](73 * $f), [single](112 * $f), [single](69 * $f))
-        $g.DrawLine($gapPen, [single](101 * $f), [single](86 * $f), [single](111 * $f), [single](88 * $f))
-        $gapPen.Dispose()
-    }
-
-    # Манекен
-    $cream = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 244, 230, 208))
-    $creamPen = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(255, 244, 230, 208))
-    $creamPen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
-    $creamPen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
-
-    $g.FillEllipse($cream, [single](53 * $f), [single](21 * $f), [single](14 * $f), [single](14 * $f))
-
-    $creamPen.Width = [single](9 * $f)
-    $g.DrawLine($creamPen, [single](60 * $f), [single](39 * $f), [single](60 * $f), [single](52 * $f))
-
-    $creamPen.Width = [single](4.5 * $f)
-    $g.DrawLine($creamPen, [single](60 * $f), [single](43 * $f), [single](51 * $f), [single](51 * $f))
-    $g.DrawLine($creamPen, [single](60 * $f), [single](43 * $f), [single](69 * $f), [single](51 * $f))
-
-    $creamPen.Width = [single](5 * $f)
-    $g.DrawLine($creamPen, [single](57 * $f), [single](52 * $f), [single](52 * $f), [single](66 * $f))
-    $g.DrawLine($creamPen, [single](63 * $f), [single](52 * $f), [single](68 * $f), [single](66 * $f))
-
+    # Лицо
     if ($size -ge 48) {
-        $creamPen.Width = [single](4 * $f)
-        $g.DrawLine($creamPen, [single](52 * $f), [single](66 * $f), [single](47 * $f), [single](67 * $f))
-        $g.DrawLine($creamPen, [single](68 * $f), [single](66 * $f), [single](73 * $f), [single](67 * $f))
+        $g.FillEllipse($dark, (55 * $f), (40 * $f), (6 * $f), (6 * $f))
+        $g.FillEllipse($dark, (67 * $f), (40 * $f), (6 * $f), (6 * $f))
+        $g.FillEllipse($dark, (61.5 * $f), (49 * $f), (5 * $f), (4 * $f))
     }
 
-    $creamPen.Dispose()
+    $orangePen.Dispose()
+    $orange.Dispose()
     $cream.Dispose()
+    $dark.Dispose()
     $g.Dispose()
     return $bmp
 }
