@@ -4,6 +4,14 @@ $root = $PSScriptRoot
 $dist = Join-Path $root "dist"
 $setupVersion = "0.0.1"
 
+$assemblyInfoPath = Join-Path $root "installer\AssemblyInfo.cs"
+if (Test-Path $assemblyInfoPath) {
+    $assemblyInfo = Get-Content $assemblyInfoPath -Raw
+    if ($assemblyInfo -match 'AssemblyInformationalVersion\("([^"]+)"\)') {
+        $setupVersion = $Matches[1]
+    }
+}
+
 & (Join-Path $root "build.ps1")
 
 $csc = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
