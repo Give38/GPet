@@ -87,6 +87,10 @@ namespace TaskbarCompanion
         public double Scale = 1.0;
         public int Speed = 7;
         public int Screen = 0;
+        public bool WalkOnTaskbar = true;
+        public bool AlwaysOnTop = true;
+        public bool GameMode = false;
+        public bool DragMonitors = true;
 
         public static string ConfigPath
         {
@@ -113,6 +117,10 @@ namespace TaskbarCompanion
                         config.Scale = JsonUtil.GetDouble(root, "scale", 1.0);
                         config.Speed = JsonUtil.GetInt(root, "speed", 7);
                         config.Screen = JsonUtil.GetInt(root, "screen", 0);
+                        config.WalkOnTaskbar = JsonUtil.GetBool(root, "walkOnTaskbar", true);
+                        config.AlwaysOnTop = JsonUtil.GetBool(root, "alwaysOnTop", true);
+                        config.GameMode = JsonUtil.GetBool(root, "gameMode", false);
+                        config.DragMonitors = JsonUtil.GetBool(root, "dragMonitors", true);
                         if (config.Scale <= 0) config.Scale = 1.0;
                         if (config.Speed <= 0) config.Speed = 7;
                         if (!string.IsNullOrEmpty(config.Profile))
@@ -140,7 +148,15 @@ namespace TaskbarCompanion
             sb.AppendLine("  \"speed\": " +
                 Speed.ToString(CultureInfo.InvariantCulture) + ",");
             sb.AppendLine("  \"screen\": " +
-                Screen.ToString(CultureInfo.InvariantCulture));
+                Screen.ToString(CultureInfo.InvariantCulture) + ",");
+            sb.AppendLine("  \"walkOnTaskbar\": " +
+                (WalkOnTaskbar ? "true" : "false") + ",");
+            sb.AppendLine("  \"alwaysOnTop\": " +
+                (AlwaysOnTop ? "true" : "false") + ",");
+            sb.AppendLine("  \"gameMode\": " +
+                (GameMode ? "true" : "false") + ",");
+            sb.AppendLine("  \"dragMonitors\": " +
+                (DragMonitors ? "true" : "false"));
             sb.AppendLine("}");
 
             File.WriteAllText(ConfigPath, sb.ToString(), new UTF8Encoding(false));
@@ -300,6 +316,37 @@ namespace TaskbarCompanion
                 screens.Enabled = false;
             menu.Items.Add(screens);
 
+            ToolStripMenuItem walkTaskbar = new ToolStripMenuItem(
+                "Ходить по панели задач");
+            walkTaskbar.Checked = config.WalkOnTaskbar;
+            walkTaskbar.Click += delegate { ToggleWalkOnTaskbar(); };
+            menu.Items.Add(walkTaskbar);
+
+            ToolStripMenuItem zorder = new ToolStripMenuItem("Расположение окна");
+            ToolStripMenuItem front = new ToolStripMenuItem(
+                "Всегда на переднем плане");
+            front.Checked = config.AlwaysOnTop;
+            front.Click += delegate { SetAlwaysOnTop(true); };
+            zorder.DropDownItems.Add(front);
+
+            ToolStripMenuItem back = new ToolStripMenuItem(
+                "Всегда на заднем плане");
+            back.Checked = !config.AlwaysOnTop;
+            back.Click += delegate { SetAlwaysOnTop(false); };
+            zorder.DropDownItems.Add(back);
+            menu.Items.Add(zorder);
+
+            ToolStripMenuItem game = new ToolStripMenuItem("Игровой режим");
+            game.Checked = config.GameMode;
+            game.Click += delegate { ToggleGameMode(); };
+            menu.Items.Add(game);
+
+            ToolStripMenuItem dragMonitors = new ToolStripMenuItem(
+                "Переход между мониторами");
+            dragMonitors.Checked = config.DragMonitors;
+            dragMonitors.Click += delegate { ToggleDragMonitors(); };
+            menu.Items.Add(dragMonitors);
+
             menu.Items.Add(new ToolStripSeparator());
 
             ToolStripMenuItem openFolder = new ToolStripMenuItem(
@@ -329,13 +376,7 @@ namespace TaskbarCompanion
             if (pet == null)
                 return;
             pet.SetScale(value);
-            try
-            {
-                config.Save();
-            }
-            catch
-            {
-            }
+            SaveConfig();
         }
 
         private void ApplyScreen(int index)
@@ -343,6 +384,41 @@ namespace TaskbarCompanion
             if (pet == null)
                 return;
             pet.SetScreen(index);
+            SaveConfig();
+        }
+
+        private void ToggleWalkOnTaskbar()
+        {
+            config.WalkOnTaskbar = !config.WalkOnTaskbar;
+            if (pet != null)
+                pet.ApplySettings();
+            SaveConfig();
+        }
+
+        private void SetAlwaysOnTop(bool on)
+        {
+            config.AlwaysOnTop = on;
+            if (pet != null)
+                pet.ApplySettings();
+            SaveConfig();
+        }
+
+        private void ToggleGameMode()
+        {
+            config.GameMode = !config.GameMode;
+            if (pet != null)
+                pet.ApplySettings();
+            SaveConfig();
+        }
+
+        private void ToggleDragMonitors()
+        {
+            config.DragMonitors = !config.DragMonitors;
+            SaveConfig();
+        }
+
+        private void SaveConfig()
+        {
             try
             {
                 config.Save();

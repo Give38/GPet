@@ -33,8 +33,12 @@ namespace TaskbarCompanion
         public const int MA_NOACTIVATE = 3;
 
         public const int HWND_TOPMOST = -1;
+        public const int HWND_NOTOPMOST = -2;
+        public const int HWND_BOTTOM = 1;
+        public const uint GW_HWNDNEXT = 2;
         public const int HTTRANSPARENT = -1;
-        public const int HTCLIENT = 1;        public const int SWP_NOSIZE = 0x0001;
+        public const int HTCLIENT = 1;
+        public const int SWP_NOSIZE = 0x0001;
         public const int SWP_NOMOVE = 0x0002;
         public const int SWP_NOZORDER = 0x0004;
         public const int SWP_NOACTIVATE = 0x0010;
@@ -51,6 +55,15 @@ namespace TaskbarCompanion
         {
             public int CX;
             public int CY;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
         }
 
         [StructLayout(LayoutKind.Sequential, Pack = 1)]
@@ -86,6 +99,32 @@ namespace TaskbarCompanion
         [DllImport("user32.dll")]
         public static extern IntPtr SendMessage(IntPtr hWnd, int msg,
             IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetTopWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll", SetLastError = true, EntryPoint = "SetWindowPos")]
+        public static extern bool SetWindowPosByHandle(IntPtr hWnd,
+            IntPtr hWndInsertAfter, int x, int y, int cx, int cy, int uFlags);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsIconic(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern int GetClassName(IntPtr hWnd,
+            System.Text.StringBuilder className, int maxCount);
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst,

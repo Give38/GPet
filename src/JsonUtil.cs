@@ -94,6 +94,21 @@ namespace TaskbarCompanion
             }
         }
 
+        public static bool GetBool(Dictionary<string, object> dict, string key,
+            bool fallback)
+        {
+            object value = Get(dict, key);
+            if (value == null)
+                return fallback;
+            if (value is bool)
+                return (bool)value;
+            string text = Convert.ToString(value, CultureInfo.InvariantCulture);
+            bool parsed;
+            if (bool.TryParse(text, out parsed))
+                return parsed;
+            return fallback;
+        }
+
         public static string Quote(string value)
         {
             JavaScriptSerializer serializer = new JavaScriptSerializer();

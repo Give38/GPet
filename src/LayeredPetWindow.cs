@@ -5,6 +5,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
+using System.Text;
 using System.Windows.Forms;
 
 namespace TaskbarCompanion
@@ -32,6 +33,13 @@ namespace TaskbarCompanion
         private Timer timer;
 
         private Rectangle work;
+        private Rectangle screenBounds;
+        private Screen currentScreen;
+        private bool gamePaused;
+        private double gamePauseStart;
+        private IntPtr gameWindow = IntPtr.Zero;
+        private bool gameFullscreen;
+        private double lastGameCheck = -100000.0;
         private double dpiScale = 1.0;
         private double scale = 1.0;
         private int width;
@@ -120,8 +128,7 @@ namespace TaskbarCompanion
             ClampToWork();
 
             CreateNativeHandle();
-            Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
-                Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+            ApplyZOrder();
 
             InitSurface();
 
@@ -235,10 +242,31 @@ namespace TaskbarCompanion
                 return;
 
             config.Screen = index;
-            work = screens[index].Bounds;
+            currentScreen = screens[index];
+            screenBounds = currentScreen.Bounds;
+            work = AreaOf(currentScreen);
             ClampToWork();
             lastRedraw = true;
+            ApplyZOrder();
             Present(Now);
+        }
+
+        public void ApplySettings()
+        {
+            Rectangle area = AreaOf(currentScreen);
+            if (area != work)
+            {
+                work = area;
+                ClampToWork();
+                lastRedraw = true;
+            }
+            ApplyZOrder();
+            Present(Now);
+        }
+
+        private Rectangle AreaOf(Screen screen)
+        {
+            return config.WalkOnTaskbar ? screen.Bounds : screen.WorkingArea;
         }
 
         public void SetWindowIcon(Icon icon)
@@ -282,18 +310,23 @@ namespace TaskbarCompanion
 
         public void Pause(bool on)
         {
+            PauseInternal(ref paused, ref pauseStart, on);
+        }
+
+        private void PauseInternal(ref bool flag, ref double start, bool on)
+        {
             if (on)
             {
-                if (!paused)
+                if (!flag)
                 {
-                    paused = true;
-                    pauseStart = Now;
+                    flag = true;
+                    start = Now;
                 }
             }
-            else if (paused)
+            else if (flag)
             {
-                double delta = Now - pauseStart;
-                paused = false;
+                double delta = Now - start;
+                flag = false;
                 animStart += delta;
                 nextDecision += delta;
                 stateUntil += delta;
@@ -304,13 +337,21 @@ namespace TaskbarCompanion
             }
         }
 
+        private void SetGamePaused(bool on)
+        {
+            PauseInternal(ref gamePaused, ref gamePauseStart, on);
+        }
+
         private void ResolveScreen()
         {
             Screen[] screens = Screen.AllScreens;
             int index = config.Screen;
             if (index < 0 || index >= screens.Length)
                 index = 0;
-            work = screens[index].Bounds;
+
+            currentScreen = screens[index];
+            screenBounds = currentScreen.Bounds;
+            work = AreaOf(currentScreen);
 
             using (Graphics g = Graphics.FromHwnd(IntPtr.Zero))
             {
@@ -423,7 +464,9 @@ namespace TaskbarCompanion
             try
             {
                 double now = Now;
-                if (paused)
+                UpdateGameMode(now);
+
+                if (paused || gamePaused)
                 {
                     Present(now);
                     return;
@@ -852,13 +895,176 @@ namespace TaskbarCompanion
             if (index < 0 || index >= screens.Length)
                 index = 0;
 
-            Rectangle current = screens[index].Bounds;
-            if (current == work)
+            Screen screen = screens[index];
+            Rectangle area = AreaOf(screen);
+            if (screen.Bounds == screenBounds && area == work)
                 return;
 
-            work = current;
+            currentScreen = screen;
+            screenBounds = screen.Bounds;
+            work = area;
             ClampToWork();
             lastRedraw = true;
+        }
+
+        private void ApplyZOrder()
+        {
+            if (Handle == IntPtr.Zero)
+                return;
+
+            int flags = Native.SWP_NOMOVE | Native.SWP_NOSIZE |
+                        Native.SWP_NOACTIVATE;
+
+            if (gameWindow != IntPtr.Zero)
+            {
+                Native.SetWindowPos(Handle, Native.HWND_NOTOPMOST, 0, 0, 0, 0,
+                    flags);
+                Native.SetWindowPosByHandle(Handle, gameWindow, 0, 0, 0, 0,
+                    flags);
+                return;
+            }
+
+            if (config.AlwaysOnTop)
+            {
+                Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
+                    flags);
+            }
+            else
+            {
+                Native.SetWindowPos(Handle, Native.HWND_NOTOPMOST, 0, 0, 0, 0,
+                    flags);
+                Native.SetWindowPos(Handle, Native.HWND_BOTTOM, 0, 0, 0, 0,
+                    flags);
+            }
+        }
+
+        private void UpdateGameMode(double now)
+        {
+            if (now - lastGameCheck < 700.0)
+                return;
+            lastGameCheck = now;
+
+            if (!config.GameMode)
+            {
+                if (gameWindow != IntPtr.Zero || gameFullscreen)
+                {
+                    gameWindow = IntPtr.Zero;
+                    gameFullscreen = false;
+                    ApplyZOrder();
+                }
+                SetGamePaused(false);
+                return;
+            }
+
+            IntPtr found;
+            bool fullscreen;
+            FindGameWindow(out found, out fullscreen);
+
+            bool changed = found != gameWindow || fullscreen != gameFullscreen;
+            gameWindow = found;
+            gameFullscreen = fullscreen;
+
+            if (changed)
+            {
+                DebugLog("game window: " + found + " fullscreen=" + fullscreen);
+                ApplyZOrder();
+            }
+
+            SetGamePaused(found != IntPtr.Zero && fullscreen);
+        }
+
+        private void FindGameWindow(out IntPtr hwnd, out bool fullscreen)
+        {
+            hwnd = IntPtr.Zero;
+            fullscreen = false;
+
+            // Смотрим только активное окно: полноэкранная игра всегда в фокусе,
+            // а оверлеи (NVIDIA, Discord и т. п.) не считаем игрой.
+            IntPtr foreground = Native.GetForegroundWindow();
+            if (foreground == IntPtr.Zero || foreground == Handle)
+                return;
+            if (!Native.IsWindowVisible(foreground) || Native.IsIconic(foreground))
+                return;
+
+            string className = ClassNameOf(foreground);
+            if (IsShellClass(className))
+                return;
+
+            Native.RECT rect;
+            if (!Native.GetWindowRect(foreground, out rect))
+                return;
+
+            Rectangle bounds = new Rectangle(rect.Left, rect.Top,
+                rect.Right - rect.Left, rect.Bottom - rect.Top);
+
+            if (!bounds.IntersectsWith(screenBounds))
+                return;
+
+            if (CoversMonitor(bounds, screenBounds))
+            {
+                hwnd = foreground;
+                fullscreen = true;
+                return;
+            }
+
+            if (IsGameClass(className))
+            {
+                hwnd = foreground;
+                fullscreen = false;
+            }
+        }
+
+        private static string ClassNameOf(IntPtr window)
+        {
+            StringBuilder builder = new StringBuilder(256);
+            Native.GetClassName(window, builder, builder.Capacity);
+            return builder.ToString();
+        }
+
+        private static bool IsShellClass(string className)
+        {
+            switch (className)
+            {
+                case "Progman":
+                case "WorkerW":
+                case "Shell_TrayWnd":
+                case "Shell_SecondaryTrayWnd":
+                case "Windows.UI.Core.CoreWindow":
+                case "ApplicationManager_DesktopShellWindow":
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool IsGameClass(string className)
+        {
+            string name = className.ToLowerInvariant();
+            switch (name)
+            {
+                case "unitywndclass":
+                case "unrealwindow":
+                case "sdl_app":
+                case "sdl_window":
+                case "glfw30":
+                case "valve001":
+                case "cryengine":
+                case "riotwindowclass":
+                case "lwjgl":
+                case "d3d9":
+                case "d3d11":
+                case "gamewindow":
+                case "khaoswindowclass":
+                    return true;
+            }
+            return name.Contains("game");
+        }
+
+        private static bool CoversMonitor(Rectangle bounds, Rectangle monitor)
+        {
+            return bounds.Left <= monitor.Left + 2 &&
+                   bounds.Top <= monitor.Top + 2 &&
+                   bounds.Right >= monitor.Right - 2 &&
+                   bounds.Bottom >= monitor.Bottom - 2;
         }
 
         private int HitTest(IntPtr lParam)
@@ -890,7 +1096,8 @@ namespace TaskbarCompanion
             if (clip == null || graphics == null)
                 return;
 
-            if (now - lastTopmostAssert > 2000.0)
+            if (!config.GameMode && config.AlwaysOnTop &&
+                now - lastTopmostAssert > 2000.0)
             {
                 lastTopmostAssert = now;
                 Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
@@ -1074,7 +1281,48 @@ namespace TaskbarCompanion
             if (dx > 2) direction = 1;
             else if (dx < -2) direction = -1;
 
+            if (config.DragMonitors)
+                TrySwitchMonitor();
+
             Present(now);
+        }
+
+        private void TrySwitchMonitor()
+        {
+            int absX = ScreenX;
+            int absY = ScreenY;
+            Rectangle petRect = new Rectangle(absX, absY, width, height);
+
+            Screen[] screens = Screen.AllScreens;
+            for (int i = 0; i < screens.Length; i++)
+            {
+                if (screens[i].Bounds == screenBounds)
+                    continue;
+
+                Rectangle bounds = screens[i].Bounds;
+                if (petRect.Left >= bounds.Left &&
+                    petRect.Right <= bounds.Right &&
+                    petRect.Top >= bounds.Top &&
+                    petRect.Bottom <= bounds.Bottom)
+                {
+                    DebugLog("drag to screen " + i);
+                    currentScreen = screens[i];
+                    screenBounds = bounds;
+                    work = AreaOf(currentScreen);
+                    x = absX - work.Left;
+                    y = absY - work.Top;
+                    config.Screen = i;
+                    lastRedraw = true;
+                    try
+                    {
+                        config.Save();
+                    }
+                    catch
+                    {
+                    }
+                    return;
+                }
+            }
         }
 
         private void EndDrag()
