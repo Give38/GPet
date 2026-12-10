@@ -49,7 +49,8 @@ namespace TaskbarCompanion
             else
             {
                 throw new FileNotFoundException(
-                    "Не найдена папка или JSON-файл профиля:\r\n" + pathOrFile);
+                    "Не найдена папка моделей:\r\n" + pathOrFile +
+                    "\r\n\r\nПоложите файлы модели (*.json и *.png) в эту папку.");
             }
             return LoadFile(jsonPath);
         }
@@ -189,7 +190,8 @@ namespace TaskbarCompanion
             string[] files = Directory.GetFiles(dir, "*.json");
             if (files.Length == 0)
                 throw new FileNotFoundException(
-                    "В папке профиля нет ни одного JSON-файла:\r\n" + dir);
+                    "В папке моделей нет ни одного профиля (*.json):\r\n" + dir +
+                    "\r\n\r\nПоложите файлы модели (*.json и *.png) в эту папку.");
 
             if (!string.IsNullOrEmpty(preferred))
             {

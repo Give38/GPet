@@ -16,6 +16,20 @@ namespace TaskbarCompanion
         public const string AppName = "Give Pet";
         public const string ShortName = "GPet";
 
+        public static string Version
+        {
+            get
+            {
+                object[] attrs = typeof(Program).Assembly.GetCustomAttributes(
+                    typeof(System.Reflection.AssemblyInformationalVersionAttribute),
+                    false);
+                if (attrs.Length > 0)
+                    return ((System.Reflection.AssemblyInformationalVersionAttribute)
+                        attrs[0]).InformationalVersion;
+                return typeof(Program).Assembly.GetName().Version.ToString(3);
+            }
+        }
+
         [STAThread]
         static void Main()
         {
@@ -151,44 +165,7 @@ namespace TaskbarCompanion
 
         private static string FindDefaultProfileDir()
         {
-            try
-            {
-                string local = Path.Combine(
-                    AppDomain.CurrentDomain.BaseDirectory, "models");
-                if (Directory.Exists(local) &&
-                    Directory.GetFiles(local, "*.json").Length > 0)
-                    return local;
-            }
-            catch
-            {
-            }
-
-            string appData = Environment.GetFolderPath(
-                Environment.SpecialFolder.ApplicationData);
-            string profiles = Path.Combine(appData, "DesktopPet", "UserData",
-                "profiles");
-            string downSteam = Path.Combine(profiles, "databaseDownSteam");
-
-            try
-            {
-                if (Directory.Exists(downSteam) &&
-                    Directory.GetFiles(downSteam, "*.json").Length > 0)
-                    return downSteam;
-                if (Directory.Exists(profiles))
-                {
-                    string[] dirs = Directory.GetDirectories(profiles);
-                    for (int i = 0; i < dirs.Length; i++)
-                    {
-                        if (Directory.GetFiles(dirs[i], "*.json").Length > 0)
-                            return dirs[i];
-                    }
-                }
-            }
-            catch
-            {
-            }
-
-            return downSteam;
+            return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "models");
         }
     }
 
@@ -246,9 +223,14 @@ namespace TaskbarCompanion
 
             menu.Items.Clear();
 
-            ToolStripMenuItem header = new ToolStripMenuItem(profile.Name);
+            ToolStripMenuItem header = new ToolStripMenuItem(
+                "Give Pet " + Program.Version);
             header.Enabled = false;
             menu.Items.Add(header);
+
+            ToolStripMenuItem modelHeader = new ToolStripMenuItem(profile.Name);
+            modelHeader.Enabled = false;
+            menu.Items.Add(modelHeader);
 
             ToolStripMenuItem models = new ToolStripMenuItem("Сменить модель");
             List<ProfileEntry> entries = PetProfile.Discover(profile.Dir);
@@ -447,7 +429,7 @@ namespace TaskbarCompanion
 
         private static string TrayText(string name)
         {
-            string text = "Give Pet: " + name;
+            string text = "Give Pet " + Program.Version + ": " + name;
             if (text.Length > 63)
                 text = text.Substring(0, 63);
             return text;
