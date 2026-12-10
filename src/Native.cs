@@ -14,6 +14,7 @@ namespace TaskbarCompanion
         public const int WS_EX_NOACTIVATE = 0x08000000;
 
         public const int WM_PAINT = 0x000F;
+        public const int WM_SETICON = 0x0080;
         public const int WM_NCHITTEST = 0x0084;
         public const int WM_ERASEBKGND = 0x0014;
         public const int WM_SETCURSOR = 0x0020;
@@ -81,6 +82,10 @@ namespace TaskbarCompanion
         public static extern IntPtr CreateWindowEx(int dwExStyle, string lpClassName,
             string lpWindowName, int dwStyle, int x, int y, int nWidth, int nHeight,
             IntPtr hWndParent, IntPtr hMenu, IntPtr hInstance, IntPtr lpParam);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr SendMessage(IntPtr hWnd, int msg,
+            IntPtr wParam, IntPtr lParam);
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst,

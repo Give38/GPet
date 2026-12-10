@@ -234,6 +234,15 @@ namespace TaskbarCompanion
             Present(Now);
         }
 
+        public void SetWindowIcon(Icon icon)
+        {
+            if (icon == null || Handle == IntPtr.Zero)
+                return;
+
+            Native.SendMessage(Handle, Native.WM_SETICON, (IntPtr)0, icon.Handle);
+            Native.SendMessage(Handle, Native.WM_SETICON, (IntPtr)1, icon.Handle);
+        }
+
         private static void DebugLog(string message)
         {
             if (!DebugEnabled)

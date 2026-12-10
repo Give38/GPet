@@ -176,7 +176,7 @@ namespace TaskbarCompanion
         private LayeredPetWindow pet;
         private NotifyIcon tray;
         private ContextMenuStrip menu;
-        private IntPtr iconHandle = IntPtr.Zero;
+        private Icon appIcon;
         private bool cleaned;
 
         public CompanionContext(AppConfig config, PetProfile profile)
@@ -184,8 +184,11 @@ namespace TaskbarCompanion
             this.config = config;
             this.profile = profile;
 
+            appIcon = LoadAppIcon();
+
             pet = new LayeredPetWindow(profile, config);
             pet.RightClicked += ShowMenu;
+            pet.SetWindowIcon(appIcon);
 
             menu = new ContextMenuStrip();
             menu.Opening += delegate
@@ -200,9 +203,28 @@ namespace TaskbarCompanion
             tray = new NotifyIcon();
             tray.ContextMenuStrip = menu;
             tray.Text = TrayText(profile.Name);
+            tray.Icon = appIcon != null ? appIcon : SystemIcons.Application;
             tray.DoubleClick += delegate { if (pet != null) pet.Greet(); };
-            UpdateTrayIcon();
             tray.Visible = true;
+        }
+
+        private static Icon LoadAppIcon()
+        {
+            try
+            {
+                Stream stream = typeof(Program).Assembly
+                    .GetManifestResourceStream("gpet.ico");
+                if (stream == null)
+                    return null;
+                using (stream)
+                {
+                    return new Icon(stream);
+                }
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         private void ShowMenu()
@@ -343,7 +365,6 @@ namespace TaskbarCompanion
                 pet.LoadProfile(newProfile);
 
                 tray.Text = TrayText(newProfile.Name);
-                UpdateTrayIcon();
 
                 config.Profile = newProfile.Dir;
                 config.Pet = newProfile.FileName;
@@ -375,55 +396,6 @@ namespace TaskbarCompanion
             finally
             {
                 Cursor.Current = previous;
-            }
-        }
-
-        private void UpdateTrayIcon()
-        {
-            if (tray == null)
-                return;
-
-            IntPtr previousHandle = iconHandle;
-            iconHandle = IntPtr.Zero;
-
-            try
-            {
-                Bitmap bitmap = new Bitmap(32, 32);
-                using (Graphics g = Graphics.FromImage(bitmap))
-                {
-                    g.Clear(Color.Transparent);
-                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-
-                    AnimClip clip = profile.Get("stand");
-                    if (clip == null)
-                        clip = profile.Get("walk");
-                    int sourceY = (clip.Line - 1) * profile.FrameHeight;
-
-                    g.DrawImage(profile.Sheet, new Rectangle(0, 0, 32, 32),
-                        0, sourceY, profile.FrameWidth, profile.FrameHeight,
-                        GraphicsUnit.Pixel);
-                }
-
-                IntPtr handle = bitmap.GetHicon();
-                tray.Icon = Icon.FromHandle(handle);
-                iconHandle = handle;
-                bitmap.Dispose();
-            }
-            catch
-            {
-                tray.Icon = SystemIcons.Application;
-            }
-
-            if (previousHandle != IntPtr.Zero)
-            {
-                try
-                {
-                    Native.DestroyIcon(previousHandle);
-                }
-                catch
-                {
-                }
             }
         }
 
@@ -484,16 +456,16 @@ namespace TaskbarCompanion
             {
             }
 
-            if (iconHandle != IntPtr.Zero)
+            if (appIcon != null)
             {
                 try
                 {
-                    Native.DestroyIcon(iconHandle);
+                    appIcon.Dispose();
                 }
                 catch
                 {
                 }
-                iconHandle = IntPtr.Zero;
+                appIcon = null;
             }
 
             try

@@ -134,9 +134,10 @@ src\Native.cs             Win32 P/Invoke (UpdateLayeredWindow, DIB и т. п.)
 src\AssemblyInfo.cs       название и версия приложения
 installer\                исходники установщика
 models\                   модели (в git папка пустая)
+Icon.png                  исходник иконки приложения
 build.ps1                 сборка приложения
 build-setup.ps1           сборка установщика
-make-icon.ps1             генерация иконки dist\gpet.ico
+make-icon.ps1             генерация иконки dist\gpet.ico из Icon.png
 dist\                     результаты сборки (в git не хранится)
 ```
 

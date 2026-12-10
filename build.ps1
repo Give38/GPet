@@ -27,6 +27,7 @@ $argsList = @(
     "/platform:anycpu",
     "/codepage:65001",
     ("/win32icon:" + $icon),
+    ("/resource:" + $icon + ",gpet.ico"),
     ("/out:" + (Join-Path $dist "GPet.exe")),
     "/r:System.dll",
     "/r:System.Core.dll",
