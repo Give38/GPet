@@ -266,7 +266,9 @@ namespace TaskbarCompanion
 
         private Rectangle AreaOf(Screen screen)
         {
-            return config.WalkOnTaskbar ? screen.Bounds : screen.WorkingArea;
+            // «Ходить по панели задач» — стоим на верхней кромке панели,
+            // иначе спускаемся к самому низу экрана и перекрываем её.
+            return config.WalkOnTaskbar ? screen.WorkingArea : screen.Bounds;
         }
 
         public void SetWindowIcon(Icon icon)
