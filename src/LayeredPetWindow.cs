@@ -1,0 +1,1090 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Globalization;
+using System.IO;
+using System.Windows.Forms;
+
+namespace TaskbarCompanion
+{
+    sealed class LayeredPetWindow : NativeWindow, IDisposable
+    {
+        private const double DropProbability = 0.3;
+
+        public event Action RightClicked;
+
+        // Отладочные переключатели из окружения (в обычной работе не задаются).
+        private static readonly bool DebugEnabled =
+            Environment.GetEnvironmentVariable("COMPANION_DEBUG_LOG") != null;
+        private static readonly bool Frozen =
+            Environment.GetEnvironmentVariable("COMPANION_FREEZE") != null;
+
+        private PetProfile profile;
+        private readonly AppConfig config;
+        private readonly Random random = new Random();
+        private readonly Stopwatch clock = Stopwatch.StartNew();
+        private Timer timer;
+
+        private Rectangle work;
+        private double dpiScale = 1.0;
+        private double scale = 1.0;
+        private int width;
+        private int height;
+
+        private double x;
+        private double y;
+        private double direction = 1;
+
+        private string mode = "stand";
+        private string anim = "stand";
+        private double animStart;
+        private double nextDecision;
+        private double stateUntil;
+
+        private double moveStart;
+        private double moveEnd;
+        private double moveX0;
+        private double moveY0;
+        private double moveX1;
+        private double moveY1;
+
+        private bool dragging;
+        private int grabX;
+        private int grabY;
+        private double dragDownTime;
+        private double dragTravel;
+        private Point lastMovePoint;
+        private double lastMoveTime;
+        private double velocityX;
+        private double velocityY;
+
+        private double flyVx;
+        private double flyVy;
+        private bool bounced;
+        private double lastTickMs = -1;
+        private double lastWorkCheck;
+
+        private bool paused;
+        private double pauseStart;
+
+        private IntPtr screenDc = IntPtr.Zero;
+        private IntPtr memDc = IntPtr.Zero;
+        private IntPtr dib = IntPtr.Zero;
+        private IntPtr oldBitmap = IntPtr.Zero;
+        private Bitmap surface;
+        private Graphics graphics;
+        private ImageAttributes imageAttributes;
+
+        private int lastFrame = -1;
+        private bool lastFlip;
+        private string lastAnimKey;
+        private bool lastRedraw = true;
+        private int lastUlwX = int.MinValue;
+        private int lastUlwY = int.MinValue;
+        private int lastUlwW = -1;
+        private int lastUlwH = -1;
+        private double lastTopmostAssert;
+
+        public LayeredPetWindow(PetProfile profile, AppConfig config)
+        {
+            this.profile = profile;
+            this.config = config;
+
+            ResolveScreen();
+            ApplyScale();
+
+            x = random.Next(40, Math.Max(41, work.Width - width - 40));
+            y = work.Height - height;
+
+            // Отладочная привязка стартовой позиции (не описана в интерфейсе).
+            string startX = Environment.GetEnvironmentVariable("COMPANION_START_X");
+            string startY = Environment.GetEnvironmentVariable("COMPANION_START_Y");
+            double parsed;
+            if (!string.IsNullOrEmpty(startX) &&
+                double.TryParse(startX, NumberStyles.Float,
+                    CultureInfo.InvariantCulture, out parsed))
+                x = parsed;
+            if (!string.IsNullOrEmpty(startY) &&
+                double.TryParse(startY, NumberStyles.Float,
+                    CultureInfo.InvariantCulture, out parsed))
+                y = parsed;
+
+            ClampToWork();
+
+            CreateNativeHandle();
+            Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
+                Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+
+            InitSurface();
+
+            mode = "stand";
+            anim = "stand";
+            animStart = Now;
+            nextDecision = Now + 1200;
+
+            Native.ShowWindow(Handle, Native.SW_SHOWNOACTIVATE);
+
+            timer = new Timer();
+            timer.Interval = 15;
+            timer.Tick += OnTick;
+            timer.Start();
+
+            Present(Now);
+        }
+
+        private double Now
+        {
+            get { return clock.Elapsed.TotalMilliseconds; }
+        }
+
+        private double SpeedPxPerMs
+        {
+            get
+            {
+                double speed = config.Speed > 0 ? config.Speed : 7;
+                return (speed / 100.0) * scale;
+            }
+        }
+
+        private int ScreenX
+        {
+            get { return work.Left + (int)Math.Round(x); }
+        }
+
+        private int ScreenY
+        {
+            get { return work.Top + (int)Math.Round(y); }
+        }
+
+        private void CreateNativeHandle()
+        {
+            IntPtr hwnd = Native.CreateWindowEx(
+                Native.WS_EX_LAYERED | Native.WS_EX_TOPMOST |
+                Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE,
+                "STATIC", "Give Pet", Native.WS_POPUP,
+                work.Left + (int)Math.Round(x),
+                work.Top + (int)Math.Round(y),
+                width, height,
+                IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+
+            if (hwnd == IntPtr.Zero)
+                throw new InvalidOperationException("Не удалось создать окно питомца.");
+
+            AssignHandle(hwnd);
+        }
+
+        public void LoadProfile(PetProfile newProfile)
+        {
+            double centerX = x + width / 2.0;
+            double bottom = y + height;
+
+            DestroySurface();
+            profile = newProfile;
+            ApplyScale();
+
+            x = centerX - width / 2.0;
+            y = bottom - height;
+            ClampToWork();
+
+            InitSurface();
+            Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
+                Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+
+            direction = 1;
+            mode = "stand";
+            anim = "stand";
+            animStart = Now;
+            nextDecision = Now + 1500.0;
+
+            Present(Now);
+        }
+
+        public void SetScale(double userScale)
+        {
+            if (userScale <= 0)
+                userScale = 1.0;
+
+            double centerX = x + width / 2.0;
+            double bottom = y + height;
+
+            config.Scale = userScale;
+            DestroySurface();
+            ApplyScale();
+
+            x = centerX - width / 2.0;
+            y = bottom - height;
+            ClampToWork();
+
+            InitSurface();
+            Present(Now);
+        }
+
+        public void SetScreen(int index)
+        {
+            Screen[] screens = Screen.AllScreens;
+            if (index < 0 || index >= screens.Length)
+                return;
+
+            config.Screen = index;
+            work = screens[index].Bounds;
+            ClampToWork();
+            lastRedraw = true;
+            Present(Now);
+        }
+
+        private static void DebugLog(string message)
+        {
+            if (!DebugEnabled)
+                return;
+            try
+            {
+                File.AppendAllText(
+                    Path.Combine(Path.GetTempPath(), "gpet-debug.log"),
+                    DateTime.Now.ToString("HH:mm:ss.fff") + " " + message +
+                    Environment.NewLine);
+            }
+            catch
+            {
+            }
+        }
+
+        public void Greet()
+        {
+            DebugLog("Greet: mode=" + mode + " dragging=" + dragging);
+            if (dragging)
+                return;
+
+            AnimClip clip = profile.Get("greet");
+            mode = "greet";
+            SetAnim("greet");
+            double duration = clip != null ? clip.DurationMs : 1000.0;
+            stateUntil = Now + Math.Max(700.0, duration);
+            Present(Now);
+        }
+
+        public void Pause(bool on)
+        {
+            if (on)
+            {
+                if (!paused)
+                {
+                    paused = true;
+                    pauseStart = Now;
+                }
+            }
+            else if (paused)
+            {
+                double delta = Now - pauseStart;
+                paused = false;
+                animStart += delta;
+                nextDecision += delta;
+                stateUntil += delta;
+                moveStart += delta;
+                moveEnd += delta;
+                lastTickMs = Now;
+                Present(Now);
+            }
+        }
+
+        private void ResolveScreen()
+        {
+            Screen[] screens = Screen.AllScreens;
+            int index = config.Screen;
+            if (index < 0 || index >= screens.Length)
+                index = 0;
+            work = screens[index].Bounds;
+
+            using (Graphics g = Graphics.FromHwnd(IntPtr.Zero))
+            {
+                dpiScale = g.DpiX / 96.0;
+            }
+            if (dpiScale <= 0)
+                dpiScale = 1.0;
+        }
+
+        private void ApplyScale()
+        {
+            double userScale = config.Scale > 0 ? config.Scale : 1.0;
+            scale = dpiScale * userScale;
+            width = Math.Max(8, (int)Math.Round(profile.FrameWidth * scale));
+            height = Math.Max(8, (int)Math.Round(profile.FrameHeight * scale));
+        }
+
+        private void InitSurface()
+        {
+            screenDc = Native.GetDC(IntPtr.Zero);
+            memDc = Native.CreateCompatibleDC(screenDc);
+
+            Native.BITMAPINFOHEADER info = new Native.BITMAPINFOHEADER();
+            info.biSize = System.Runtime.InteropServices.Marshal.SizeOf(
+                typeof(Native.BITMAPINFOHEADER));
+            info.biWidth = width;
+            info.biHeight = -height;
+            info.biPlanes = 1;
+            info.biBitCount = 32;
+            info.biCompression = 0;
+            info.biSizeImage = width * height * 4;
+
+            IntPtr bits;
+            dib = Native.CreateDIBSection(screenDc, ref info, 0, out bits,
+                IntPtr.Zero, 0);
+            if (dib == IntPtr.Zero)
+                throw new InvalidOperationException("Не удалось создать DIB-секцию.");
+
+            oldBitmap = Native.SelectObject(memDc, dib);
+            surface = new Bitmap(width, height, width * 4,
+                PixelFormat.Format32bppPArgb, bits);
+            graphics = Graphics.FromImage(surface);
+            graphics.CompositingMode = CompositingMode.SourceOver;
+            graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            graphics.SmoothingMode = SmoothingMode.HighQuality;
+
+            imageAttributes = new ImageAttributes();
+            imageAttributes.SetWrapMode(WrapMode.TileFlipXY);
+
+            lastFrame = -1;
+            lastFlip = false;
+            lastAnimKey = null;
+            lastRedraw = true;
+            lastUlwX = int.MinValue;
+            lastUlwY = int.MinValue;
+            lastUlwW = -1;
+            lastUlwH = -1;
+        }
+
+        private void DestroySurface()
+        {
+            if (graphics != null)
+            {
+                graphics.Dispose();
+                graphics = null;
+            }
+            if (surface != null)
+            {
+                surface.Dispose();
+                surface = null;
+            }
+            if (imageAttributes != null)
+            {
+                imageAttributes.Dispose();
+                imageAttributes = null;
+            }
+            if (memDc != IntPtr.Zero)
+            {
+                if (oldBitmap != IntPtr.Zero)
+                    Native.SelectObject(memDc, oldBitmap);
+                Native.DeleteDC(memDc);
+                memDc = IntPtr.Zero;
+                oldBitmap = IntPtr.Zero;
+            }
+            if (dib != IntPtr.Zero)
+            {
+                Native.DeleteObject(dib);
+                dib = IntPtr.Zero;
+            }
+            if (screenDc != IntPtr.Zero)
+            {
+                Native.ReleaseDC(IntPtr.Zero, screenDc);
+                screenDc = IntPtr.Zero;
+            }
+        }
+
+        private void ClampToWork()
+        {
+            double maxX = Math.Max(0, work.Width - width);
+            double maxY = Math.Max(0, work.Height - height);
+            if (x < 0) x = 0;
+            if (y < 0) y = 0;
+            if (x > maxX) x = maxX;
+            if (y > maxY) y = maxY;
+        }
+
+        private void OnTick(object sender, EventArgs e)
+        {
+            try
+            {
+                double now = Now;
+                if (paused)
+                {
+                    Present(now);
+                    return;
+                }
+
+                double dt = 0;
+                if (lastTickMs >= 0)
+                    dt = (now - lastTickMs) / 1000.0;
+                lastTickMs = now;
+                if (dt < 0) dt = 0;
+                if (dt > 0.1) dt = 0.1;
+
+                if (!dragging)
+                {
+                    if (Frozen)
+                    {
+                        Present(now);
+                        return;
+                    }
+                    if (mode == "walk" || mode == "climb" || mode == "crawl")
+                        UpdateLinearMove(now);
+                    else if (mode == "fall")
+                        UpdateFall(now, dt);
+                    else if (mode == "sit" || mode == "greet")
+                    {
+                        if (now >= stateUntil)
+                            SetStand();
+                    }
+                    else if (mode == "stand")
+                    {
+                        if (now >= nextDecision)
+                            Decide(now);
+                    }
+                }
+
+                CheckWorkArea(now);
+                Present(now);
+            }
+            catch
+            {
+                // Питомец не должен убивать приложение из-за случайной ошибки.
+            }
+        }
+
+        private void UpdateLinearMove(double now)
+        {
+            string finishedMode = mode;
+            double duration = moveEnd - moveStart;
+            double t = duration <= 0 ? 1.0 : (now - moveStart) / duration;
+            if (t >= 1.0)
+            {
+                x = moveX1;
+                y = moveY1;
+                if (finishedMode == "climb")
+                    SetIdle("climb");
+                else if (finishedMode == "crawl")
+                    SetIdle("crawl");
+                else
+                    SetStand();
+                return;
+            }
+            if (t < 0) t = 0;
+            x = moveX0 + (moveX1 - moveX0) * t;
+            y = moveY0 + (moveY1 - moveY0) * t;
+        }
+
+        private void UpdateFall(double now, double dt)
+        {
+            double gravity = 2600.0 * scale;
+            double maxFall = 2600.0 * scale;
+
+            flyVy += gravity * dt;
+            if (flyVy > maxFall) flyVy = maxFall;
+
+            x += flyVx * dt;
+            y += flyVy * dt;
+
+            double maxX = Math.Max(0, work.Width - width);
+            if (x < 0)
+            {
+                x = 0;
+                if (flyVx < 0) flyVx = -flyVx * 0.5;
+                direction = 1;
+            }
+            else if (x > maxX)
+            {
+                x = maxX;
+                if (flyVx > 0) flyVx = -flyVx * 0.5;
+                direction = -1;
+            }
+            if (y < 0)
+            {
+                y = 0;
+                if (flyVy < 0) flyVy = -flyVy * 0.4;
+            }
+
+            double floor = work.Height - height;
+            if (y >= floor)
+            {
+                y = floor;
+                if (!bounced && flyVy > 1100.0 * scale)
+                {
+                    flyVy = -flyVy * 0.28;
+                    bounced = true;
+                }
+                else
+                {
+                    flyVx = 0;
+                    flyVy = 0;
+                    Land(now);
+                }
+            }
+        }
+
+        private void Decide(double now)
+        {
+            double tolerance = 5.0 * scale;
+            bool touchBottom = y + height >= work.Height - tolerance;
+            bool touchTop = y <= tolerance;
+            bool touchLeft = x <= tolerance;
+            bool touchRight = x + width >= work.Width - tolerance;
+
+            if (touchTop && touchLeft)
+            {
+                direction = 1;
+                Crawl(now);
+                return;
+            }
+            if (touchTop && touchRight)
+            {
+                direction = -1;
+                Crawl(now);
+                return;
+            }
+            if (touchTop)
+            {
+                double distance = RandomBetween(60, 90) * scale;
+                double nextX = x + direction * distance;
+                if (nextX < 0 || nextX > work.Width - width)
+                {
+                    if (random.NextDouble() < DropProbability)
+                    {
+                        StartFall(now);
+                        return;
+                    }
+                    direction = -direction;
+                }
+                Crawl(now);
+                return;
+            }
+            if (touchLeft)
+            {
+                direction = -1;
+                Climb(now);
+                return;
+            }
+            if (touchRight)
+            {
+                direction = 1;
+                Climb(now);
+                return;
+            }
+            if (touchBottom)
+            {
+                if (random.NextDouble() < 0.10)
+                {
+                    Sit(now);
+                    return;
+                }
+                if (random.NextDouble() < 0.10)
+                    direction = -direction;
+                Walk(now);
+                return;
+            }
+
+            StartFall(now);
+        }
+
+        private void Walk(double now)
+        {
+            double distance = RandomBetween(200, 300) * scale;
+            double targetX = x + direction * distance;
+            double minX = 0;
+            double maxX = Math.Max(0, work.Width - width);
+
+            if (targetX < minX || targetX > maxX)
+            {
+                if (random.NextDouble() < 0.3)
+                {
+                    direction = -direction;
+                    targetX = x + direction * distance;
+                }
+                if (targetX < minX) targetX = minX;
+                if (targetX > maxX) targetX = maxX;
+            }
+
+            if (Math.Abs(targetX - x) < 1)
+            {
+                SetStand();
+                return;
+            }
+            DebugLog("walk dir=" + direction + " " + Math.Round(x) + "->" +
+                Math.Round(targetX));
+            BeginMove("walk", "walk", targetX, y, now);
+        }
+
+        private void Climb(double now)
+        {
+            double distance = RandomBetween(60, 90) * scale;
+            double targetY = y - distance;
+            if (targetY < 0) targetY = 0;
+            if (y - targetY < 1)
+            {
+                Crawl(now);
+                return;
+            }
+            DebugLog("climb " + Math.Round(y) + "->" + Math.Round(targetY));
+            BeginMove("climb", "climb", x, targetY, now);
+        }
+
+        private void Crawl(double now)
+        {
+            double distance = RandomBetween(60, 90) * scale;
+            double targetX = x + direction * distance;
+            double minX = 0;
+            double maxX = Math.Max(0, work.Width - width);
+
+            if (targetX < minX) targetX = minX;
+            if (targetX > maxX) targetX = maxX;
+
+            if (Math.Abs(targetX - x) < 1)
+            {
+                direction = x <= scale * 5 ? 1 : -1;
+                targetX = x + direction * distance;
+                if (targetX < minX) targetX = minX;
+                if (targetX > maxX) targetX = maxX;
+            }
+
+            DebugLog("crawl dir=" + direction + " " + Math.Round(x) + "->" +
+                Math.Round(targetX));
+            BeginMove("crawl", "crawl", targetX, y, now);
+        }
+        private void BeginMove(string newMode, string newAnim, double targetX,
+            double targetY, double now)
+        {
+            mode = newMode;
+            SetAnim(newAnim);
+
+            moveX0 = x;
+            moveY0 = y;
+            moveX1 = targetX;
+            moveY1 = targetY;
+            moveStart = now;
+
+            double dx = targetX - x;
+            double dy = targetY - y;
+            double distance = Math.Sqrt(dx * dx + dy * dy);
+            double speed = SpeedPxPerMs;
+            if (distance < 0.5 || speed <= 0)
+            {
+                x = targetX;
+                y = targetY;
+                SetStand();
+                return;
+            }
+            moveEnd = now + distance / speed;
+        }
+
+        private void Sit(double now)
+        {
+            DebugLog("sit 5s at x=" + Math.Round(x));
+            mode = "sit";
+            SetAnim("sit");
+            stateUntil = now + 5000.0;
+            nextDecision = stateUntil;
+        }
+
+        private void StartFall(double now)
+        {
+            double floor = work.Height - height;
+            if (y >= floor - 0.5)
+            {
+                SetStand();
+                return;
+            }
+            DebugLog("fall from y=" + Math.Round(y) + " x=" + Math.Round(x));
+            mode = "fall";
+            SetAnim("fall");
+            flyVx = 0;
+            flyVy = 0;
+            bounced = false;
+        }
+
+        private void Land(double now)
+        {
+            DebugLog("land x=" + Math.Round(x) + " y=" + Math.Round(y));
+            mode = "stand";
+            SetAnim("stand");
+            nextDecision = now + 800.0 + random.Next(0, 900);
+        }
+
+        private void SetStand()
+        {
+            mode = "stand";
+            SetAnim("stand");
+            nextDecision = Now + 2000.0 + random.Next(0, 1000);
+        }
+
+        private void SetIdle(string poseAnim)
+        {
+            mode = "stand";
+            SetAnim(poseAnim);
+            nextDecision = Now + 2000.0 + random.Next(0, 1000);
+        }
+
+        private void SetAnim(string name)
+        {
+            anim = name;
+            animStart = Now;
+            lastFrame = -1;
+            lastAnimKey = null;
+        }
+
+        private double RandomBetween(int min, int max)
+        {
+            if (max <= min)
+                return min;
+            return min + random.NextDouble() * (max - min);
+        }
+
+        private void CheckWorkArea(double now)
+        {
+            if (now - lastWorkCheck < 2000.0)
+                return;
+            lastWorkCheck = now;
+
+            Screen[] screens = Screen.AllScreens;
+            int index = config.Screen;
+            if (index < 0 || index >= screens.Length)
+                index = 0;
+
+            Rectangle current = screens[index].Bounds;
+            if (current == work)
+                return;
+
+            work = current;
+            ClampToWork();
+            lastRedraw = true;
+        }
+
+        private int HitTest(IntPtr lParam)
+        {
+            int packed = lParam.ToInt32();
+            int cx = (short)(packed & 0xFFFF) - ScreenX;
+            int cy = (short)((packed >> 16) & 0xFFFF) - ScreenY;
+
+            if (surface == null)
+                return Native.HTCLIENT;
+            if (cx < 0 || cy < 0 || cx >= width || cy >= height)
+                return Native.HTTRANSPARENT;
+
+            try
+            {
+                return surface.GetPixel(cx, cy).A > 8
+                    ? Native.HTCLIENT
+                    : Native.HTTRANSPARENT;
+            }
+            catch
+            {
+                return Native.HTCLIENT;
+            }
+        }
+
+        private void Present(double now)
+        {
+            AnimClip clip = profile.Get(anim);
+            if (clip == null || graphics == null)
+                return;
+
+            if (now - lastTopmostAssert > 2000.0)
+            {
+                lastTopmostAssert = now;
+                Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
+                    Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+            }
+
+            double t = now - animStart;
+            if (t < 0) t = 0;
+
+            int count = clip.Count;
+            if (count < 1) count = 1;
+
+            int frame;
+            if (mode == "drag")
+            {
+                frame = 0;
+            }
+            else
+            {
+                double duration = clip.DurationMs > 1 ? clip.DurationMs : 1000.0;
+                double pos = t * count / duration;
+                bool loop = mode != "greet";
+                if (loop)
+                {
+                    frame = ((int)Math.Floor(pos)) % count;
+                }
+                else
+                {
+                    frame = (int)Math.Floor(pos);
+                    if (frame >= count) frame = count - 1;
+                }
+            }
+
+            bool flip = direction < 0;
+            bool redraw = lastRedraw || frame != lastFrame || flip != lastFlip ||
+                          anim != lastAnimKey;
+
+            if (redraw)
+            {
+                DrawFrame(frame, flip);
+                lastFrame = frame;
+                lastFlip = flip;
+                lastAnimKey = anim;
+                lastRedraw = false;
+            }
+
+            int px = ScreenX;
+            int py = ScreenY;
+            if (!redraw && px == lastUlwX && py == lastUlwY &&
+                width == lastUlwW && height == lastUlwH)
+                return;
+
+            Native.POINT point = new Native.POINT();
+            point.X = px;
+            point.Y = py;
+
+            Native.SIZE size = new Native.SIZE();
+            size.CX = width;
+            size.CY = height;
+
+            Native.POINT source = new Native.POINT();
+            source.X = 0;
+            source.Y = 0;
+
+            Native.BLENDFUNCTION blend = new Native.BLENDFUNCTION();
+            blend.BlendOp = 0;
+            blend.BlendFlags = 0;
+            blend.SourceConstantAlpha = 255;
+            blend.AlphaFormat = 1;
+
+            Native.UpdateLayeredWindow(Handle, screenDc, ref point, ref size,
+                memDc, ref source, 0, ref blend, Native.ULW_ALPHA);
+
+            lastUlwX = px;
+            lastUlwY = py;
+            lastUlwW = width;
+            lastUlwH = height;
+        }
+
+        private void DrawFrame(int frame, bool flip)
+        {
+            AnimClip clip = profile.Get(anim);
+            if (clip == null)
+                return;
+
+            if (frame < 0) frame = 0;
+            if (frame >= clip.Count) frame = clip.Count - 1;
+
+            int sourceX = frame * profile.FrameWidth;
+            int sourceY = (clip.Line - 1) * profile.FrameHeight;
+
+            graphics.Clear(Color.Transparent);
+            bool transformed = false;
+            if (flip)
+            {
+                graphics.TranslateTransform(width, 0);
+                graphics.ScaleTransform(-1, 1);
+                transformed = true;
+            }
+
+            graphics.DrawImage(profile.Sheet,
+                new Rectangle(0, 0, width, height),
+                sourceX, sourceY, profile.FrameWidth, profile.FrameHeight,
+                GraphicsUnit.Pixel, imageAttributes);
+
+            if (transformed)
+                graphics.ResetTransform();
+        }
+
+        private void BeginDrag()
+        {
+            DebugLog("BeginDrag");
+            dragging = true;
+            Point cursor = Cursor.Position;
+            grabX = cursor.X - ScreenX;
+            grabY = cursor.Y - ScreenY;
+            dragDownTime = Now;
+            dragTravel = 0;
+            lastMovePoint = cursor;
+            lastMoveTime = Now;
+            velocityX = 0;
+            velocityY = 0;
+
+            mode = "drag";
+            SetAnim("drag");
+            Native.SetCapture(Handle);
+            Present(Now);
+        }
+
+        private void UpdateDrag()
+        {
+            Point cursor = Cursor.Position;
+            double nx = cursor.X - work.Left - grabX;
+            double ny = cursor.Y - work.Top - grabY;
+
+            double maxX = Math.Max(0, work.Width - width);
+            double maxY = Math.Max(0, work.Height - height);
+            if (nx < 0) nx = 0;
+            if (nx > maxX) nx = maxX;
+            if (ny < 0) ny = 0;
+            if (ny > maxY) ny = maxY;
+
+            double dx = nx - x;
+            double dy = ny - y;
+            x = nx;
+            y = ny;
+            dragTravel += Math.Abs(dx) + Math.Abs(dy);
+
+            double now = Now;
+            double dt = now - lastMoveTime;
+            if (dt > 4.0)
+            {
+                double nvx = (cursor.X - lastMovePoint.X) * 1000.0 / dt;
+                double nvy = (cursor.Y - lastMovePoint.Y) * 1000.0 / dt;
+                velocityX = velocityX * 0.55 + nvx * 0.45;
+                velocityY = velocityY * 0.55 + nvy * 0.45;
+                lastMovePoint = cursor;
+                lastMoveTime = now;
+            }
+
+            if (dx > 2) direction = 1;
+            else if (dx < -2) direction = -1;
+
+            Present(now);
+        }
+
+        private void EndDrag()
+        {
+            if (!dragging)
+                return;
+
+            dragging = false;
+            Native.ReleaseCapture();
+
+            double now = Now;
+            bool wasClick = dragTravel < 6.0 && now - dragDownTime < 600.0;
+            if (wasClick)
+            {
+                DebugLog("EndDrag click");
+                Greet();
+                return;
+            }
+
+            DebugLog("EndDrag throw travel=" + dragTravel + " vx=" + velocityX +
+                " vy=" + velocityY);
+
+            double vx = velocityX;
+            double vy = velocityY;
+            if (now - lastMoveTime > 180.0)
+            {
+                vx = 0;
+                vy = 0;
+            }
+            double maxSpeed = 1900.0 * scale;
+            if (vx > maxSpeed) vx = maxSpeed;
+            if (vx < -maxSpeed) vx = -maxSpeed;
+            if (vy > maxSpeed) vy = maxSpeed;
+            if (vy < -maxSpeed) vy = -maxSpeed;
+
+            if (Math.Abs(vx) > 60) direction = vx > 0 ? 1 : -1;
+
+            double floor = work.Height - height;
+            if (y >= floor - 0.5 && Math.Abs(vy) < 40 && Math.Abs(vx) < 40)
+            {
+                SetStand();
+                Present(now);
+                return;
+            }
+
+            mode = "fall";
+            SetAnim("fall");
+            flyVx = vx;
+            flyVy = vy;
+            bounced = false;
+            Present(now);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            switch (m.Msg)
+            {
+                case Native.WM_PAINT:
+                case Native.WM_ERASEBKGND:
+                    return;
+
+                case Native.WM_MOUSEACTIVATE:
+                    m.Result = (IntPtr)Native.MA_NOACTIVATE;
+                    return;
+
+                case Native.WM_SETCURSOR:
+                    Native.SetCursor(Cursors.Hand.Handle);
+                    m.Result = (IntPtr)1;
+                    return;
+
+                case Native.WM_NCHITTEST:
+                    m.Result = (IntPtr)HitTest(m.LParam);
+                    return;
+
+                case Native.WM_LBUTTONDOWN:
+                    DebugLog("WM_LBUTTONDOWN");
+                    if (!dragging)
+                        BeginDrag();
+                    return;
+
+                case Native.WM_MOUSEMOVE:
+                    if (dragging)
+                        UpdateDrag();
+                    return;
+
+                case Native.WM_LBUTTONUP:
+                    DebugLog("WM_LBUTTONUP");
+                    EndDrag();
+                    return;
+
+                case Native.WM_CAPTURECHANGED:
+                    DebugLog("WM_CAPTURECHANGED dragging=" + dragging);
+                    if (dragging)
+                    {
+                        dragging = false;
+                        mode = "fall";
+                        SetAnim("fall");
+                        flyVx = 0;
+                        flyVy = 0;
+                        bounced = false;
+                    }
+                    return;
+
+                case Native.WM_RBUTTONUP:
+                    DebugLog("WM_RBUTTONUP handler=" + (RightClicked != null));
+                    if (RightClicked != null)
+                        RightClicked();
+                    return;
+
+                case Native.WM_DISPLAYCHANGE:
+                case Native.WM_SETTINGCHANGE:
+                    lastWorkCheck = -100000.0;
+                    return;
+
+                case Native.WM_DESTROY:
+                    Native.PostQuitMessage(0);
+                    return;
+            }
+
+            base.WndProc(ref m);
+        }
+
+        public void Dispose()
+        {
+            if (timer != null)
+            {
+                timer.Stop();
+                timer.Dispose();
+                timer = null;
+            }
+            if (Handle != IntPtr.Zero)
+                DestroyHandle();
+            DestroySurface();
+        }
+    }
+}
