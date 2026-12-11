@@ -268,6 +268,10 @@ namespace TaskbarCompanion
             {
                 if (menuWatcher != null)
                     menuWatcher.Stop();
+                // Страховка: меню закрылось — снимаем паузу, даже если
+                // событие Closed почему-то не пришло.
+                if (pet != null)
+                    pet.Pause(false);
                 return;
             }
 

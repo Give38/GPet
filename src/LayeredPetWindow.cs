@@ -207,7 +207,15 @@ namespace TaskbarCompanion
             y = bottom - height;
             ClampToWork();
 
-            InitSurface();
+            try
+            {
+                InitSurface();
+            }
+            catch (Exception ex)
+            {
+                DebugLog("InitSurface failed: " + ex.Message);
+            }
+
             Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
                 Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
 
@@ -237,7 +245,15 @@ namespace TaskbarCompanion
             y = bottom - height;
             ClampToWork();
 
-            InitSurface();
+            try
+            {
+                InitSurface();
+            }
+            catch (Exception ex)
+            {
+                DebugLog("InitSurface failed: " + ex.Message);
+            }
+
             Present(Now);
         }
 
@@ -1212,10 +1228,6 @@ namespace TaskbarCompanion
 
         private void Present(double now)
         {
-            AnimClip clip = profile.Get(anim);
-            if (clip == null || graphics == null)
-                return;
-
             if (!config.GameMode && config.AlwaysOnTop &&
                 now - lastTopmostAssert > 2000.0)
             {
@@ -1223,6 +1235,26 @@ namespace TaskbarCompanion
                 Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
                     Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
             }
+
+            // Если поверхность потерялась (сбой при смене модели/размера),
+            // пересоздаём её, чтобы питомец не остался пустым окном.
+            if (graphics == null)
+            {
+                try
+                {
+                    InitSurface();
+                    DebugLog("surface re-init");
+                }
+                catch (Exception ex)
+                {
+                    DebugLog("surface re-init failed: " + ex.Message);
+                    return;
+                }
+            }
+
+            AnimClip clip = profile.Get(anim);
+            if (clip == null)
+                return;
 
             double t = now - animStart;
             if (t < 0) t = 0;
@@ -1281,46 +1313,60 @@ namespace TaskbarCompanion
             bool redraw = lastRedraw || frame != lastFrame || flip != lastFlip ||
                           anim != lastAnimKey;
 
-            if (redraw)
+            try
             {
-                DrawFrame(frame, flip);
-                lastFrame = frame;
-                lastFlip = flip;
-                lastAnimKey = anim;
-                lastRedraw = false;
+                if (redraw)
+                {
+                    DrawFrame(frame, flip);
+                    lastFrame = frame;
+                    lastFlip = flip;
+                    lastAnimKey = anim;
+                    lastRedraw = false;
+                }
+
+                int px = ScreenX;
+                int py = ScreenY;
+                if (!redraw && px == lastUlwX && py == lastUlwY &&
+                    width == lastUlwW && height == lastUlwH)
+                    return;
+
+                Native.POINT point = new Native.POINT();
+                point.X = px;
+                point.Y = py;
+
+                Native.SIZE size = new Native.SIZE();
+                size.CX = width;
+                size.CY = height;
+
+                Native.POINT source = new Native.POINT();
+                source.X = 0;
+                source.Y = 0;
+
+                Native.BLENDFUNCTION blend = new Native.BLENDFUNCTION();
+                blend.BlendOp = 0;
+                blend.BlendFlags = 0;
+                blend.SourceConstantAlpha = 255;
+                blend.AlphaFormat = 1;
+
+                if (!Native.UpdateLayeredWindow(Handle, screenDc, ref point,
+                        ref size, memDc, ref source, 0, ref blend,
+                        Native.ULW_ALPHA))
+                {
+                    DebugLog("UpdateLayeredWindow failed");
+                    DestroySurface();
+                    return;
+                }
+
+                lastUlwX = px;
+                lastUlwY = py;
+                lastUlwW = width;
+                lastUlwH = height;
             }
-
-            int px = ScreenX;
-            int py = ScreenY;
-            if (!redraw && px == lastUlwX && py == lastUlwY &&
-                width == lastUlwW && height == lastUlwH)
-                return;
-
-            Native.POINT point = new Native.POINT();
-            point.X = px;
-            point.Y = py;
-
-            Native.SIZE size = new Native.SIZE();
-            size.CX = width;
-            size.CY = height;
-
-            Native.POINT source = new Native.POINT();
-            source.X = 0;
-            source.Y = 0;
-
-            Native.BLENDFUNCTION blend = new Native.BLENDFUNCTION();
-            blend.BlendOp = 0;
-            blend.BlendFlags = 0;
-            blend.SourceConstantAlpha = 255;
-            blend.AlphaFormat = 1;
-
-            Native.UpdateLayeredWindow(Handle, screenDc, ref point, ref size,
-                memDc, ref source, 0, ref blend, Native.ULW_ALPHA);
-
-            lastUlwX = px;
-            lastUlwY = py;
-            lastUlwW = width;
-            lastUlwH = height;
+            catch (Exception ex)
+            {
+                DebugLog("present failed: " + ex.Message);
+                DestroySurface();
+            }
         }
 
         private void DrawFrame(int frame, bool flip)
