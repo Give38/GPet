@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -198,6 +198,7 @@ namespace TaskbarCompanion
         private ContextMenuStrip menu;
         private Icon appIcon;
         private bool cleaned;
+        private System.Windows.Forms.Timer menuWatcher;
 
         public CompanionContext(AppConfig config, PetProfile profile)
         {
@@ -216,6 +217,7 @@ namespace TaskbarCompanion
                 RebuildMenu();
                 if (pet != null)
                     pet.Pause(true);
+                StartMenuWatcher();
             };
             menu.Closed += delegate { if (pet != null) pet.Pause(false); };
             RebuildMenu();
@@ -244,6 +246,40 @@ namespace TaskbarCompanion
             catch
             {
                 return null;
+            }
+        }
+
+        private void StartMenuWatcher()
+        {
+            if (menuWatcher == null)
+            {
+                menuWatcher = new System.Windows.Forms.Timer();
+                menuWatcher.Interval = 100;
+                menuWatcher.Tick += delegate { CheckMenuClose(); };
+            }
+            menuWatcher.Start();
+        }
+
+        private void CheckMenuClose()
+        {
+            // Меню показывается из окна без активации и не всегда
+            // закрывается по клику снаружи — закрываем сами.
+            if (menu == null || !menu.Visible)
+            {
+                if (menuWatcher != null)
+                    menuWatcher.Stop();
+                return;
+            }
+
+            bool buttonDown =
+                (Native.GetAsyncKeyState(0x01) & 0x8000) != 0 ||
+                (Native.GetAsyncKeyState(0x02) & 0x8000) != 0;
+
+            if (buttonDown && !menu.Bounds.Contains(Cursor.Position))
+            {
+                if (menuWatcher != null)
+                    menuWatcher.Stop();
+                menu.Close();
             }
         }
 
@@ -643,6 +679,19 @@ namespace TaskbarCompanion
                 {
                     menu.Dispose();
                     menu = null;
+                }
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                if (menuWatcher != null)
+                {
+                    menuWatcher.Stop();
+                    menuWatcher.Dispose();
+                    menuWatcher = null;
                 }
             }
             catch

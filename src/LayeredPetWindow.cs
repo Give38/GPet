@@ -36,8 +36,6 @@ namespace TaskbarCompanion
         private Rectangle work;
         private Rectangle screenBounds;
         private Screen currentScreen;
-        private bool gamePaused;
-        private double gamePauseStart;
         private IntPtr gameWindow = IntPtr.Zero;
         private bool gameFullscreen;
         private bool gameHidden;
@@ -81,8 +79,14 @@ namespace TaskbarCompanion
         private bool bounced;
         private double lastTickMs = -1;
         private double lastWorkCheck;
+        private double lastProgress;
+        private string lastWatchMode;
+        private double lastWatchX = double.NaN;
+        private double lastWatchY = double.NaN;
 
-        private bool paused;
+        private bool menuPaused;
+        private bool gamePaused;
+        private bool pauseActive;
         private double pauseStart;
 
         private IntPtr screenDc = IntPtr.Zero;
@@ -326,36 +330,81 @@ namespace TaskbarCompanion
 
         public void Pause(bool on)
         {
-            PauseInternal(ref paused, ref pauseStart, on);
-        }
-
-        private void PauseInternal(ref bool flag, ref double start, bool on)
-        {
-            if (on)
-            {
-                if (!flag)
-                {
-                    flag = true;
-                    start = Now;
-                }
-            }
-            else if (flag)
-            {
-                double delta = Now - start;
-                flag = false;
-                animStart += delta;
-                nextDecision += delta;
-                stateUntil += delta;
-                moveStart += delta;
-                moveEnd += delta;
-                lastTickMs = Now;
-                Present(Now);
-            }
+            menuPaused = on;
+            UpdatePauseState();
         }
 
         private void SetGamePaused(bool on)
         {
-            PauseInternal(ref gamePaused, ref gamePauseStart, on);
+            gamePaused = on;
+            UpdatePauseState();
+        }
+
+        private void UpdatePauseState()
+        {
+            // Несколько источников паузы (меню, игровой режим) не должны
+            // сдвигать таймеры дважды — считаем общую паузу один раз.
+            bool active = menuPaused || gamePaused;
+            if (active == pauseActive)
+                return;
+
+            if (active)
+            {
+                pauseActive = true;
+                pauseStart = Now;
+                DebugLog("pause on");
+                return;
+            }
+
+            double now = Now;
+            double delta = now - pauseStart;
+            pauseActive = false;
+
+            animStart += delta;
+            nextDecision += delta;
+            stateUntil += delta;
+            moveStart += delta;
+            moveEnd += delta;
+
+            // Страховка: не оставляем таймеры в далёком будущем.
+            if (nextDecision > now + 10000.0)
+                nextDecision = now + 2500.0;
+            if (stateUntil > now + 15000.0)
+                stateUntil = now + 5000.0;
+            if (moveEnd > now + 60000.0)
+                moveEnd = now + 1000.0;
+
+            lastTickMs = now;
+            DebugLog("pause off delta=" + Math.Round(delta));
+            Present(now);
+        }
+
+        private void UpdateWatchdog(double now)
+        {
+            if (pauseActive)
+            {
+                lastProgress = now;
+                return;
+            }
+
+            if (mode != lastWatchMode ||
+                Math.Abs(x - lastWatchX) > 0.5 ||
+                Math.Abs(y - lastWatchY) > 0.5)
+            {
+                lastWatchMode = mode;
+                lastWatchX = x;
+                lastWatchY = y;
+                lastProgress = now;
+                return;
+            }
+
+            if (now - lastProgress > 30000.0)
+            {
+                // Ничего не происходит 30 секунд — сбрасываем застрявшее состояние.
+                DebugLog("watchdog reset, mode=" + mode);
+                lastProgress = now;
+                SetStand();
+            }
         }
 
         private void ResolveScreen()
@@ -481,8 +530,9 @@ namespace TaskbarCompanion
             {
                 double now = Now;
                 UpdateGameMode(now);
+                UpdateWatchdog(now);
 
-                if (paused || gamePaused)
+                if (pauseActive)
                 {
                     Present(now);
                     return;
@@ -912,19 +962,45 @@ namespace TaskbarCompanion
                 return;
             lastWorkCheck = now;
 
+            // Мониторы могут переставляться (например, после полноэкранной
+            // игры), поэтому ориентируемся на тот экран, где реально окно.
+            Point center = new Point(ScreenX + width / 2, ScreenY + height / 2);
+            Screen screen = Screen.FromPoint(center);
             Screen[] screens = Screen.AllScreens;
-            int index = config.Screen;
-            if (index < 0 || index >= screens.Length)
-                index = 0;
 
-            Screen screen = screens[index];
+            int index = -1;
+            for (int i = 0; i < screens.Length; i++)
+            {
+                if (string.Equals(screens[i].DeviceName, screen.DeviceName,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    index = i;
+                    break;
+                }
+            }
+
             Rectangle area = AreaOf(screen);
-            if (screen.Bounds == screenBounds && area == work)
+            if (screen.Bounds == screenBounds && area == work &&
+                index == config.Screen)
                 return;
 
             currentScreen = screen;
             screenBounds = screen.Bounds;
             work = area;
+
+            if (index >= 0 && index != config.Screen)
+            {
+                config.Screen = index;
+                DebugLog("screen follow " + index);
+                try
+                {
+                    config.Save();
+                }
+                catch
+                {
+                }
+            }
+
             ClampToWork();
             lastRedraw = true;
         }
