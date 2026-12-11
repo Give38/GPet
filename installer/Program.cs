@@ -13,7 +13,7 @@ namespace GivePet.Setup
     static class Program
     {
         public const string AppName = "Give Pet";
-        public const string AppVersion = "0.2.4";
+        public const string AppVersion = "0.2.5";
         public const string Publisher = "Give38";
         public const string ExeName = "GPet.exe";
         public const string UninstallerName = "uninstall.exe";
@@ -22,6 +22,25 @@ namespace GivePet.Setup
         {
             get
             {
+                // Если приложение уже установлено — обновляем ту же папку.
+                try
+                {
+                    using (RegistryKey key = Registry.CurrentUser.OpenSubKey(
+                        @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Give Pet"))
+                    {
+                        if (key != null)
+                        {
+                            string location = key.GetValue("InstallLocation") as string;
+                            if (!string.IsNullOrEmpty(location) &&
+                                Directory.Exists(location))
+                                return location;
+                        }
+                    }
+                }
+                catch
+                {
+                }
+
                 return Path.Combine(
                     Environment.GetFolderPath(
                         Environment.SpecialFolder.LocalApplicationData),
@@ -57,13 +76,21 @@ namespace GivePet.Setup
         {
             bool uninstall = false;
             bool silent = false;
+            string targetDir = null;
             for (int i = 0; i < args.Length; i++)
             {
-                string arg = args[i].ToLowerInvariant();
-                if (arg == "/uninstall" || arg == "-uninstall" || arg == "/u")
+                string arg = args[i];
+                string lower = arg.ToLowerInvariant();
+                if (lower == "/uninstall" || lower == "-uninstall" || lower == "/u")
                     uninstall = true;
-                else if (arg == "/silent" || arg == "-silent" || arg == "/s")
+                else if (lower == "/silent" || lower == "-silent" || lower == "/s")
                     silent = true;
+                else if (lower.StartsWith("/dir=") || lower.StartsWith("-dir="))
+                {
+                    string value = arg.Substring(5).Trim('"', ' ');
+                    if (value.Length > 0)
+                        targetDir = value;
+                }
             }
 
             // Копия установщика в папке установки называется uninstall.exe:
@@ -85,7 +112,10 @@ namespace GivePet.Setup
                 }
                 if (silent)
                 {
-                    Install(DefaultInstallDir, false, false);
+                    string dir = targetDir;
+                    if (string.IsNullOrEmpty(dir))
+                        dir = DefaultInstallDir;
+                    Install(dir, false, false, true);
                     return;
                 }
                 Application.Run(new SetupForm());
@@ -101,7 +131,7 @@ namespace GivePet.Setup
         }
 
         public static void Install(string dir, bool autostart,
-            bool desktopShortcut)
+            bool desktopShortcut, bool keepAutostart)
         {
             dir = Path.GetFullPath(dir);
             Directory.CreateDirectory(dir);
@@ -135,8 +165,26 @@ namespace GivePet.Setup
                 CreateShortcut(Path.Combine(DesktopDir, AppName + ".lnk"),
                     appPath, dir);
 
-            SetAutostart(autostart, appPath);
+            SetAutostart(keepAutostart ? IsAutostartEnabled() : autostart,
+                appPath);
             WriteUninstallEntry(uninstaller, dir, appPath);
+        }
+
+        private static bool IsAutostartEnabled()
+        {
+            try
+            {
+                using (RegistryKey run = Registry.CurrentUser.OpenSubKey(
+                    @"Software\Microsoft\Windows\CurrentVersion\Run"))
+                {
+                    return run != null &&
+                        run.GetValue(AppName) != null;
+                }
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         public static void Uninstall(bool silent)
@@ -440,7 +488,8 @@ namespace GivePet.Setup
 
             try
             {
-                Program.Install(dir, autostart.Checked, desktopShortcut.Checked);
+                Program.Install(dir, autostart.Checked, desktopShortcut.Checked,
+                    false);
                 status.Text = "Готово";
                 MessageBox.Show(
                     "Give Pet установлен.",

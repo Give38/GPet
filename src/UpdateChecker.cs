@@ -18,7 +18,7 @@ namespace TaskbarCompanion
     {
         private const string LatestReleaseUrl =
             "https://api.github.com/repos/Give38/GPet/releases/latest";
-        private const string AppAssetPrefix = "GPet-";
+        private const string AppAssetPrefix = "GPetSetup-";
 
         public static UpdateInfo FindLatest()
         {
@@ -146,25 +146,17 @@ namespace TaskbarCompanion
             return path;
         }
 
-        public static void ApplyAndRestart(string newFile, string currentFile)
+        public static void ApplyAndRestart(string setupFile, string currentExe)
         {
+            string dir = Path.GetDirectoryName(currentExe);
             string script = Path.Combine(Path.GetTempPath(), "gpet-update.cmd");
 
             StringBuilder sb = new StringBuilder();
             sb.AppendLine("@echo off");
             sb.AppendLine("ping 127.0.0.1 -n 3 > nul");
-            sb.AppendLine("set tries=0");
-            sb.AppendLine(":retry");
-            sb.AppendLine("copy /y \"" + newFile + "\" \"" + currentFile +
-                "\" >nul 2>&1");
-            sb.AppendLine("if not errorlevel 1 goto start");
-            sb.AppendLine("set /a tries+=1");
-            sb.AppendLine("if %tries% GEQ 20 goto start");
-            sb.AppendLine("ping 127.0.0.1 -n 2 >nul");
-            sb.AppendLine("goto retry");
-            sb.AppendLine(":start");
-            sb.AppendLine("start \"\" \"" + currentFile + "\"");
-            sb.AppendLine("del \"" + newFile + "\" >nul 2>&1");
+            sb.AppendLine("\"" + setupFile + "\" /silent /dir=\"" + dir + "\"");
+            sb.AppendLine("start \"\" \"" + currentExe + "\"");
+            sb.AppendLine("del \"" + setupFile + "\" >nul 2>&1");
             sb.AppendLine("del \"%~f0\"");
 
             File.WriteAllText(script, sb.ToString(), Encoding.Default);
