@@ -29,6 +29,7 @@ namespace TaskbarCompanion
         public const int WM_DESTROY = 0x0002;
 
         public const int SW_SHOWNOACTIVATE = 4;
+        public const int SW_HIDE = 0;
         public const int ULW_ALPHA = 2;
         public const int MA_NOACTIVATE = 3;
 

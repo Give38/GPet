@@ -57,6 +57,9 @@ namespace TaskbarCompanion
                     AppConfig config = AppConfig.LoadOrCreate();
                     PetProfile profile = PetProfile.Load(config.Profile, config.Pet);
 
+                    if (!config.AlwaysOnTop)
+                        config.GameMode = false;
+
                     config.Profile = profile.Dir;
                     config.Pet = profile.FileName;
                     try
@@ -339,6 +342,7 @@ namespace TaskbarCompanion
 
             ToolStripMenuItem game = new ToolStripMenuItem("Игровой режим");
             game.Checked = config.GameMode;
+            game.Enabled = config.AlwaysOnTop;
             game.Click += delegate { ToggleGameMode(); };
             menu.Items.Add(game);
 
@@ -410,6 +414,8 @@ namespace TaskbarCompanion
         private void SetAlwaysOnTop(bool on)
         {
             config.AlwaysOnTop = on;
+            if (!on)
+                config.GameMode = false;
             if (pet != null)
                 pet.ApplySettings();
             SaveConfig();

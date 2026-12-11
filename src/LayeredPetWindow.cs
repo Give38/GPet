@@ -40,6 +40,7 @@ namespace TaskbarCompanion
         private double gamePauseStart;
         private IntPtr gameWindow = IntPtr.Zero;
         private bool gameFullscreen;
+        private bool gameHidden;
         private double lastGameCheck = -100000.0;
         private double dpiScale = 1.0;
         private double scale = 1.0;
@@ -254,6 +255,18 @@ namespace TaskbarCompanion
 
         public void ApplySettings()
         {
+            if (!config.AlwaysOnTop)
+            {
+                gameWindow = IntPtr.Zero;
+                gameFullscreen = false;
+                if (gameHidden)
+                {
+                    gameHidden = false;
+                    Native.ShowWindow(Handle, Native.SW_SHOWNOACTIVATE);
+                }
+                lastGameCheck = -100000.0;
+            }
+
             Rectangle area = AreaOf(currentScreen);
             if (area != work)
             {
@@ -953,14 +966,22 @@ namespace TaskbarCompanion
                 return;
             lastGameCheck = now;
 
-            if (!config.GameMode)
+            if (!config.GameMode || !config.AlwaysOnTop)
             {
-                if (gameWindow != IntPtr.Zero || gameFullscreen)
+                bool hadGame = gameWindow != IntPtr.Zero || gameFullscreen ||
+                               gameHidden;
+                gameWindow = IntPtr.Zero;
+                gameFullscreen = false;
+
+                if (gameHidden)
                 {
-                    gameWindow = IntPtr.Zero;
-                    gameFullscreen = false;
-                    ApplyZOrder();
+                    gameHidden = false;
+                    Native.ShowWindow(Handle, Native.SW_SHOWNOACTIVATE);
+                    lastRedraw = true;
                 }
+                if (hadGame)
+                    ApplyZOrder();
+
                 SetGamePaused(false);
                 return;
             }
@@ -974,10 +995,24 @@ namespace TaskbarCompanion
             gameFullscreen = fullscreen;
 
             if (changed)
-            {
                 DebugLog("game window: " + found + " fullscreen=" + fullscreen);
-                ApplyZOrder();
+
+            // Полноэкранную игру не перекрываем: прячем окно до её закрытия.
+            bool hide = found != IntPtr.Zero && fullscreen;
+            if (hide != gameHidden)
+            {
+                gameHidden = hide;
+                Native.ShowWindow(Handle,
+                    hide ? Native.SW_HIDE : Native.SW_SHOWNOACTIVATE);
+                lastRedraw = true;
+                if (!hide)
+                    Present(Now);
             }
+
+            // Держим окно под игрой (поверх остальных окон), а не только
+            // в момент обнаружения — игра может переставлять себя сама.
+            if (found != IntPtr.Zero)
+                ApplyZOrder();
 
             SetGamePaused(found != IntPtr.Zero && fullscreen);
         }
