@@ -275,12 +275,33 @@ namespace TaskbarCompanion
                 (Native.GetAsyncKeyState(0x01) & 0x8000) != 0 ||
                 (Native.GetAsyncKeyState(0x02) & 0x8000) != 0;
 
-            if (buttonDown && !menu.Bounds.Contains(Cursor.Position))
+            if (buttonDown && !IsCursorOverMenu(menu))
             {
                 if (menuWatcher != null)
                     menuWatcher.Stop();
                 menu.Close();
             }
+        }
+
+        private static bool IsCursorOverMenu(ToolStripDropDown down)
+        {
+            if (down == null || !down.Visible)
+                return false;
+
+            if (down.Bounds.Contains(Cursor.Position))
+                return true;
+
+            for (int i = 0; i < down.Items.Count; i++)
+            {
+                ToolStripMenuItem item = down.Items[i] as ToolStripMenuItem;
+                if (item != null && item.HasDropDownItems && item.DropDown.Visible)
+                {
+                    if (IsCursorOverMenu(item.DropDown))
+                        return true;
+                }
+            }
+
+            return false;
         }
 
         private void ShowMenu()
