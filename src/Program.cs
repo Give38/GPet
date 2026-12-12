@@ -17,6 +17,32 @@ namespace TaskbarCompanion
         public const string AppName = "Give Pet";
         public const string ShortName = "GPet";
 
+        private static Mutex instanceMutex;
+
+        // Отпускаем single-instance мьютекс перед запуском новой копии,
+        // иначе перезапуск из меню сразу завершился бы.
+        public static void ReleaseInstanceMutex()
+        {
+            Mutex mutex = instanceMutex;
+            if (mutex == null)
+                return;
+            instanceMutex = null;
+            try
+            {
+                mutex.ReleaseMutex();
+            }
+            catch
+            {
+            }
+            try
+            {
+                mutex.Dispose();
+            }
+            catch
+            {
+            }
+        }
+
         public static string Version
         {
             get
@@ -35,11 +61,32 @@ namespace TaskbarCompanion
         static void Main()
         {
             bool createdNew;
-            using (Mutex mutex = new Mutex(true, "Local\\GPet.SingleInstance",
-                out createdNew))
+            Mutex mutex = new Mutex(true, "Local\\GPet.SingleInstance",
+                out createdNew);
+            if (!createdNew)
             {
-                if (!createdNew)
+                // Мьютекс может существовать, но быть уже свободным —
+                // например, сразу после «Перезапустить». Пробуем захватить
+                // его без ожидания, иначе это действительно вторая копия.
+                bool owned = false;
+                try
+                {
+                    owned = mutex.WaitOne(0);
+                }
+                catch (AbandonedMutexException)
+                {
+                    owned = true;
+                }
+                if (!owned)
+                {
+                    mutex.Dispose();
                     return;
+                }
+            }
+
+            using (mutex)
+            {
+                instanceMutex = mutex;
 
                 try
                 {
@@ -212,6 +259,14 @@ namespace TaskbarCompanion
             pet.SetWindowIcon(appIcon);
 
             menu = new ContextMenuStrip();
+            menu.Opened += delegate
+            {
+                // Меню должно быть выше питомца: иначе он перекрывает
+                // нижние пункты, и клики по ним не доходят.
+                Native.SetWindowPos(menu.Handle, Native.HWND_TOPMOST,
+                    0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE |
+                    Native.SWP_NOACTIVATE);
+            };
             menu.Opening += delegate
             {
                 RebuildMenu();
@@ -443,9 +498,50 @@ namespace TaskbarCompanion
 
             menu.Items.Add(new ToolStripSeparator());
 
+            ToolStripMenuItem reset = new ToolStripMenuItem(
+                "Сбросить состояние");
+            reset.Click += delegate { ResetPetState(); };
+            menu.Items.Add(reset);
+
+            ToolStripMenuItem restart = new ToolStripMenuItem("Перезапустить");
+            restart.Click += delegate { RestartApplication(); };
+            menu.Items.Add(restart);
+
+            menu.Items.Add(new ToolStripSeparator());
+
             ToolStripMenuItem exit = new ToolStripMenuItem("Выход");
             exit.Click += delegate { ExitThread(); };
             menu.Items.Add(exit);
+        }
+
+        private void ResetPetState()
+        {
+            if (pet == null)
+                return;
+            pet.Pause(false);
+            pet.ResetState();
+        }
+
+        private void RestartApplication()
+        {
+            try
+            {
+                string exe = Application.ExecutablePath;
+                string dir = AppDomain.CurrentDomain.BaseDirectory;
+
+                Program.ReleaseInstanceMutex();
+
+                ProcessStartInfo info = new ProcessStartInfo();
+                info.FileName = exe;
+                info.WorkingDirectory = dir;
+                info.UseShellExecute = true;
+                Process.Start(info);
+            }
+            catch
+            {
+            }
+
+            ExitThread();
         }
 
         private void ApplyScale(double value)

@@ -12,6 +12,9 @@ namespace TaskbarCompanion
         public const int WS_EX_TOOLWINDOW = 0x00000080;
         public const int WS_EX_TOPMOST = 0x00000008;
         public const int WS_EX_NOACTIVATE = 0x08000000;
+        public const int WS_EX_NOREDIRECTIONBITMAP = 0x00200000;
+        public const int GWL_EXSTYLE = -20;
+        public const int DWMWA_CLOAKED = 14;
 
         public const int WM_PAINT = 0x000F;
         public const int WM_SETICON = 0x0080;
@@ -39,6 +42,7 @@ namespace TaskbarCompanion
         public const uint GW_HWNDNEXT = 2;
         public const int HTTRANSPARENT = -1;
         public const int HTCLIENT = 1;
+        public const int VK_LBUTTON = 0x01;
         public const int SWP_NOSIZE = 0x0001;
         public const int SWP_NOMOVE = 0x0002;
         public const int SWP_NOZORDER = 0x0004;
@@ -106,6 +110,16 @@ namespace TaskbarCompanion
 
         [DllImport("user32.dll")]
         public static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool ValidateRect(IntPtr hWnd, IntPtr lpRect);
+
+        [DllImport("user32.dll")]
+        public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmGetWindowAttribute(IntPtr hWnd, int attr,
+            out int value, int size);
 
         [DllImport("user32.dll", SetLastError = true, EntryPoint = "SetWindowPos")]
         public static extern bool SetWindowPosByHandle(IntPtr hWnd,

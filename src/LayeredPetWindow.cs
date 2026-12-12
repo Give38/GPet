@@ -350,6 +350,67 @@ namespace TaskbarCompanion
             UpdatePauseState();
         }
 
+        // Аварийный сброс: снимает зависшие паузы/перетаскивание,
+        // пересоздаёт поверхность и возвращает окно на передний план.
+        public void ResetState()
+        {
+            DebugLog("reset state");
+
+            menuPaused = false;
+            gamePaused = false;
+            pauseActive = false;
+            dragging = false;
+            gameWindow = IntPtr.Zero;
+            gameFullscreen = false;
+
+            if (gameHidden)
+            {
+                gameHidden = false;
+                Native.ShowWindow(Handle, Native.SW_SHOWNOACTIVATE);
+            }
+
+            lastGameCheck = -100000.0;
+            lastWorkCheck = -100000.0;
+            lastTickMs = Now;
+            lastRedraw = true;
+
+            DestroySurface();
+            try
+            {
+                InitSurface();
+            }
+            catch (Exception ex)
+            {
+                DebugLog("reset surface failed: " + ex.Message);
+            }
+
+            if (Handle != IntPtr.Zero)
+            {
+                Native.ShowWindow(Handle, Native.SW_SHOWNOACTIVATE);
+                Native.ValidateRect(Handle, IntPtr.Zero);
+            }
+
+            // Остаёмся на том мониторе, где окно сейчас, и заново
+            // привязываем координаты к его рабочей области.
+            Point center = new Point(ScreenX + width / 2, ScreenY + height / 2);
+            Screen screen = Screen.FromPoint(center);
+            currentScreen = screen;
+            screenBounds = screen.Bounds;
+            work = AreaOf(screen);
+            x = center.X - work.Left - width / 2.0;
+            y = center.Y - work.Top - height / 2.0;
+            ClampToWork();
+            ApplyZOrder();
+
+            double floor = work.Height - height;
+            if (y < floor - 0.5)
+                StartFall(Now);
+            else
+                SetStand();
+
+            Present(Now);
+        }
+
         private void SetGamePaused(bool on)
         {
             gamePaused = on;
@@ -547,6 +608,15 @@ namespace TaskbarCompanion
                 double now = Now;
                 UpdateGameMode(now);
                 UpdateWatchdog(now);
+
+                // Если кнопка мыши отпущена, а окно всё ещё считает себя
+                // перетаскиваемым (потеряли WM_LBUTTONUP), завершаем drag:
+                // иначе питомец навсегда замирает на месте.
+                if (dragging && (Native.GetAsyncKeyState(Native.VK_LBUTTON) & 0x8000) == 0)
+                {
+                    DebugLog("drag watchdog: button released");
+                    EndDrag();
+                }
 
                 if (pauseActive)
                 {
@@ -1103,7 +1173,9 @@ namespace TaskbarCompanion
 
             // Держим окно под игрой (поверх остальных окон), а не только
             // в момент обнаружения — игра может переставлять себя сама.
-            if (found != IntPtr.Zero)
+            // Когда игра закрылась, возвращаем питомца на передний план:
+            // иначе он остаётся NOTOPMOST и оказывается позади всех окон.
+            if (found != IntPtr.Zero || changed)
                 ApplyZOrder();
 
             SetGamePaused(found != IntPtr.Zero && fullscreen);
@@ -1120,6 +1192,20 @@ namespace TaskbarCompanion
             if (foreground == IntPtr.Zero || foreground == Handle)
                 return;
             if (!Native.IsWindowVisible(foreground) || Native.IsIconic(foreground))
+                return;
+
+            // Служебные окна и оверлеи (NVIDIA, Telegram, мессенджеры)
+            // часто растянуты на весь монитор, но игрой не являются.
+            int exStyle = Native.GetWindowLong(foreground, Native.GWL_EXSTYLE);
+            if ((exStyle & (Native.WS_EX_TOOLWINDOW |
+                            Native.WS_EX_NOACTIVATE |
+                            Native.WS_EX_LAYERED |
+                            Native.WS_EX_NOREDIRECTIONBITMAP)) != 0)
+                return;
+
+            int cloaked;
+            if (Native.DwmGetWindowAttribute(foreground, Native.DWMWA_CLOAKED,
+                    out cloaked, 4) == 0 && cloaked != 0)
                 return;
 
             string className = ClassNameOf(foreground);
@@ -1228,7 +1314,12 @@ namespace TaskbarCompanion
 
         private void Present(double now)
         {
-            if (!config.GameMode && config.AlwaysOnTop &&
+            // Удерживаем окно поверх остальных, когда игровой режим не
+            // отдаёт приоритет игре. Раньше проверка зависела от флага
+            // GameMode и после выхода из игры окно навсегда оставалось
+            // позади всех окон. При открытом меню не поднимаем питомца,
+            // иначе он перекрывает нижние пункты контекстного меню.
+            if (!menuPaused && gameWindow == IntPtr.Zero && config.AlwaysOnTop &&
                 now - lastTopmostAssert > 2000.0)
             {
                 lastTopmostAssert = now;
@@ -1614,7 +1705,16 @@ namespace TaskbarCompanion
             switch (m.Msg)
             {
                 case Native.WM_PAINT:
+                    // Окно рисуется через UpdateLayeredWindow, обычная
+                    // отрисовка не нужна. Но область обновления обязательно
+                    // нужно подтвердить: иначе Windows бесконечно генерирует
+                    // WM_PAINT, загружает поток на 100% и не даёт сработать
+                    // таймеру — питомец «замерзает».
+                    Native.ValidateRect(Handle, IntPtr.Zero);
+                    return;
+
                 case Native.WM_ERASEBKGND:
+                    m.Result = (IntPtr)1;
                     return;
 
                 case Native.WM_MOUSEACTIVATE:
