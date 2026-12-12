@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -18,6 +19,11 @@ namespace TaskbarCompanion
         private const double IdleAnimChance = 0.3;
         private const double TurnChance = 0.1;
         private const double LandingFrameMs = 140.0;
+
+        // Во сколько раз быстрее обычного питомец перемещается между
+        // мониторами, когда включены «Промежуточные анимации».
+        // Меняйте этот коэффициент: 1.0 — обычная скорость, 4.0 — вчетверо.
+        private const double TravelSpeedFactor = 4.0;
 
         public event Action RightClicked;
 
@@ -88,6 +94,26 @@ namespace TaskbarCompanion
         private bool gamePaused;
         private bool pauseActive;
         private double pauseStart;
+
+        // Перемещение между мониторами («Промежуточные анимации»).
+        private bool traveling;
+        private int travelTarget = -1;
+        private List<TravelLeg> travelLegs;
+        private int travelIndex;
+        private bool travelLegActive;
+        private double travelStart;
+        private double travelEnd;
+
+        private sealed class TravelLeg
+        {
+            public string Kind;   // walk, climb, crawl, fall, land
+            public int EndScreen;
+            public double X0;
+            public double Y0;
+            public double X1;
+            public double Y1;
+            public double Dir;
+        }
 
         private IntPtr screenDc = IntPtr.Zero;
         private IntPtr memDc = IntPtr.Zero;
@@ -196,6 +222,8 @@ namespace TaskbarCompanion
 
         public void LoadProfile(PetProfile newProfile)
         {
+            CancelTravel("смена модели");
+
             double centerX = x + width / 2.0;
             double bottom = y + height;
 
@@ -234,6 +262,8 @@ namespace TaskbarCompanion
             if (userScale <= 0)
                 userScale = 1.0;
 
+            CancelTravel("смена размера");
+
             double centerX = x + width / 2.0;
             double bottom = y + height;
 
@@ -262,7 +292,42 @@ namespace TaskbarCompanion
             Screen[] screens = Screen.AllScreens;
             if (index < 0 || index >= screens.Length)
                 return;
-            if (index == config.Screen && screens[index].Bounds == screenBounds)
+
+            // Ориентируемся на фактический экран окна: во время
+            // промежуточной анимации он может отличаться от config.Screen.
+            int actual = ScreenIndexAtWindow();
+            if (index == actual)
+            {
+                if (traveling)
+                {
+                    CancelTravel("выбран текущий экран");
+                    SettleAfterTravel();
+                    Present(Now);
+                }
+                if (config.Screen != index)
+                {
+                    config.Screen = index;
+                    SaveConfigQuietly();
+                }
+                return;
+            }
+
+            // Уже идём туда — не начинаем маршрут заново.
+            if (traveling && index == travelTarget)
+                return;
+
+            if (config.TravelAnimations && StartTravel(index))
+                return;
+
+            InstantScreen(index);
+        }
+
+        private void InstantScreen(int index)
+        {
+            CancelTravel("мгновенная смена экрана");
+
+            Screen[] screens = Screen.AllScreens;
+            if (index < 0 || index >= screens.Length)
                 return;
 
             bool wasTop = y <= 6.0 * scale;
@@ -289,8 +354,534 @@ namespace TaskbarCompanion
             Present(Now);
         }
 
+        private int ScreenIndexAtWindow()
+        {
+            Point center = new Point(ScreenX + width / 2, ScreenY + height / 2);
+            Screen screen = Screen.FromPoint(center);
+            return IndexOfScreen(Screen.AllScreens, screen.DeviceName);
+        }
+
+        private void SaveConfigQuietly()
+        {
+            try
+            {
+                config.Save();
+            }
+            catch
+            {
+            }
+        }
+
+        private void SettleAfterTravel()
+        {
+            double floor = work.Height - height;
+            if (y >= floor - 0.5)
+                SetStand();
+            else
+                StartFall(Now);
+        }
+
+        // ---- Переход между мониторами с промежуточными анимациями ----
+
+        private bool StartTravel(int target)
+        {
+            CancelTravel("новый маршрут");
+
+            List<TravelLeg> legs = BuildTravelPlan(target);
+            if (legs == null || legs.Count == 0)
+            {
+                DebugLog("travel unavailable -> screen " + target);
+                return false;
+            }
+
+            traveling = true;
+            travelTarget = target;
+            travelLegs = legs;
+            travelIndex = 0;
+            travelLegActive = false;
+            config.Screen = target;
+
+            StringBuilder log = new StringBuilder();
+            log.Append("travel start -> screen " + target + ":");
+            for (int i = 0; i < legs.Count; i++)
+            {
+                log.Append(" [");
+                log.Append(legs[i].Kind);
+                log.Append(" " + Math.Round(legs[i].X0) + "," +
+                    Math.Round(legs[i].Y0) + "->" + Math.Round(legs[i].X1) +
+                    "," + Math.Round(legs[i].Y1) + " s" +
+                    legs[i].EndScreen);
+                log.Append("]");
+            }
+            DebugLog(log.ToString());
+            return true;
+        }
+
+        private List<TravelLeg> BuildTravelPlan(int target)
+        {
+            Screen[] screens = Screen.AllScreens;
+            int from = ScreenIndexAtWindow();
+            if (from < 0 || from >= screens.Length)
+                from = config.Screen;
+            if (from < 0 || from >= screens.Length || from == target)
+                return null;
+
+            List<int> route = FindScreenRoute(screens, from, target);
+            if (route == null || route.Count < 2)
+                return null;
+
+            List<TravelLeg> legs = new List<TravelLeg>();
+            double px = ScreenX;
+            double py = ScreenY;
+            int cur = from;
+            string surface = SurfaceState(cur, px, py);
+
+            for (int step = 1; step < route.Count; step++)
+            {
+                int next = route[step];
+                Rectangle curBounds = screens[cur].Bounds;
+                Rectangle nextBounds = screens[next].Bounds;
+                Rectangle curWork = AreaOf(screens[cur]);
+                Rectangle nextWork = AreaOf(screens[next]);
+                double floorCur = curWork.Bottom - height;
+                double floorNext = nextWork.Bottom - height;
+
+                bool vertical;
+                int dir = HopDirection(curBounds, nextBounds, out vertical);
+
+                if (!vertical)
+                {
+                    // По горизонтали питомец всегда идёт по полу: если он
+                    // на стене или потолке — сначала падает.
+                    if (surface != "floor")
+                    {
+                        AddFall(legs, px, py, floorCur, cur);
+                        py = floorCur;
+                        surface = "floor";
+                    }
+
+                    double targetX = dir > 0
+                        ? nextWork.Left
+                        : nextWork.Right - width;
+                    double walkDir = targetX >= px ? 1 : -1;
+                    AddLeg(legs, "walk", px, py, targetX, floorNext, next,
+                        walkDir);
+                    px = targetX;
+                    py = floorNext;
+                    surface = "floor";
+                    cur = next;
+                    continue;
+                }
+
+                // По вертикали — через ближайший боковой край (стену).
+                bool edgeLeft;
+                double edgeX;
+                if (surface == "wall-l" || surface == "wall-r")
+                {
+                    edgeLeft = surface == "wall-l";
+                    edgeX = edgeLeft ? curWork.Left : curWork.Right - width;
+                }
+                else if (surface == "ceiling")
+                {
+                    edgeX = NearestEdgeX(px, curWork, nextWork, out edgeLeft);
+                    if (Math.Abs(edgeX - px) > 0.5)
+                    {
+                        double crawlDir = edgeX >= px ? 1 : -1;
+                        AddLeg(legs, "crawl", px, py, edgeX, py, cur,
+                            crawlDir);
+                        px = edgeX;
+                    }
+                }
+                else
+                {
+                    if (surface != "floor")
+                    {
+                        AddFall(legs, px, py, floorCur, cur);
+                        py = floorCur;
+                        surface = "floor";
+                    }
+                    edgeX = NearestEdgeX(px, curWork, nextWork, out edgeLeft);
+                    if (Math.Abs(edgeX - px) > 0.5)
+                    {
+                        double walkDir = edgeX >= px ? 1 : -1;
+                        AddLeg(legs, "walk", px, py, edgeX, floorCur, cur,
+                            walkDir);
+                        px = edgeX;
+                    }
+                }
+
+                double climbDir = edgeLeft ? -1 : 1;
+                AddLeg(legs, "climb", px, py, px, floorNext, next, climbDir);
+                py = floorNext;
+                surface = "floor";
+                cur = next;
+            }
+
+            return legs;
+        }
+
+        private static void AddLeg(List<TravelLeg> legs, string kind,
+            double x0, double y0, double x1, double y1, int endScreen,
+            double dir)
+        {
+            TravelLeg leg = new TravelLeg();
+            leg.Kind = kind;
+            leg.X0 = x0;
+            leg.Y0 = y0;
+            leg.X1 = x1;
+            leg.Y1 = y1;
+            leg.EndScreen = endScreen;
+            leg.Dir = dir;
+            legs.Add(leg);
+        }
+
+        private void AddFall(List<TravelLeg> legs, double px, double py,
+            double floorY, int screen)
+        {
+            if (py >= floorY - 0.5)
+                return;
+
+            AddLeg(legs, "fall", px, py, px, floorY, screen, 0);
+            AnimClip clip = profile.Get("fall");
+            if (clip != null && clip.Count > 1)
+                AddLeg(legs, "land", px, floorY, px, floorY, screen, 0);
+        }
+
+        private double NearestEdgeX(double px, Rectangle curWork,
+            Rectangle nextWork, out bool left)
+        {
+            double leftX = curWork.Left;
+            double rightX = curWork.Right - width;
+
+            bool leftOk = leftX + width > nextWork.Left &&
+                          leftX < nextWork.Right;
+            bool rightOk = rightX + width > nextWork.Left &&
+                           rightX < nextWork.Right;
+
+            double dLeft = Math.Abs(px - leftX);
+            double dRight = Math.Abs(px - rightX);
+
+            if (leftOk && !rightOk)
+            {
+                left = true;
+                return leftX;
+            }
+            if (rightOk && !leftOk)
+            {
+                left = false;
+                return rightX;
+            }
+            if (dLeft <= dRight)
+            {
+                left = true;
+                return leftX;
+            }
+            left = false;
+            return rightX;
+        }
+
+        private static int HopDirection(Rectangle a, Rectangle b,
+            out bool vertical)
+        {
+            if (a.Right == b.Left)
+            {
+                vertical = false;
+                return 1;
+            }
+            if (a.Left == b.Right)
+            {
+                vertical = false;
+                return -1;
+            }
+            if (a.Bottom == b.Top)
+            {
+                vertical = true;
+                return 1;
+            }
+            vertical = true;
+            return -1;
+        }
+
+        private static bool ScreensAdjacent(Rectangle a, Rectangle b)
+        {
+            if ((a.Right == b.Left || b.Right == a.Left) &&
+                Math.Min(a.Bottom, b.Bottom) - Math.Max(a.Top, b.Top) > 0)
+                return true;
+            if ((a.Bottom == b.Top || b.Bottom == a.Top) &&
+                Math.Min(a.Right, b.Right) - Math.Max(a.Left, b.Left) > 0)
+                return true;
+            return false;
+        }
+
+        private static List<int> FindScreenRoute(Screen[] screens, int from,
+            int to)
+        {
+            if (from == to)
+                return null;
+
+            int count = screens.Length;
+            int[] prev = new int[count];
+            bool[] seen = new bool[count];
+            for (int i = 0; i < count; i++)
+                prev[i] = -1;
+            seen[from] = true;
+
+            Queue<int> queue = new Queue<int>();
+            queue.Enqueue(from);
+
+            while (queue.Count > 0)
+            {
+                int cur = queue.Dequeue();
+                for (int i = 0; i < count; i++)
+                {
+                    if (i == cur || seen[i])
+                        continue;
+                    if (!ScreensAdjacent(screens[cur].Bounds,
+                            screens[i].Bounds))
+                        continue;
+                    seen[i] = true;
+                    prev[i] = cur;
+                    if (i == to)
+                    {
+                        List<int> path = new List<int>();
+                        int node = to;
+                        while (node != -1)
+                        {
+                            path.Add(node);
+                            node = prev[node];
+                        }
+                        path.Reverse();
+                        return path;
+                    }
+                    queue.Enqueue(i);
+                }
+            }
+
+            return null;
+        }
+
+        private string SurfaceState(int index, double px, double py)
+        {
+            Screen[] screens = Screen.AllScreens;
+            if (index < 0 || index >= screens.Length)
+                return "floor";
+
+            Rectangle w = AreaOf(screens[index]);
+            double tol = 6.0 * scale;
+            if (py >= w.Bottom - height - tol)
+                return "floor";
+            if (py <= w.Top + tol)
+                return "ceiling";
+            if (px <= w.Left + tol)
+                return "wall-l";
+            if (px + width >= w.Right - tol)
+                return "wall-r";
+            return "air";
+        }
+
+        private void UpdateTravel(double now)
+        {
+            if (travelLegs == null)
+            {
+                FinishTravel();
+                return;
+            }
+
+            int guard = 0;
+            while (guard++ < 100)
+            {
+                if (!travelLegActive)
+                {
+                    if (travelIndex >= travelLegs.Count)
+                    {
+                        FinishTravel();
+                        return;
+                    }
+                    BeginTravelLeg(now);
+                    travelLegActive = true;
+                }
+
+                if (now < travelEnd)
+                    break;
+
+                ApplyLegEnd(travelLegs[travelIndex]);
+                travelIndex++;
+                travelLegActive = false;
+            }
+
+            if (!travelLegActive || travelIndex >= travelLegs.Count)
+                return;
+
+            TravelLeg leg = travelLegs[travelIndex];
+            double duration = travelEnd - travelStart;
+            double t = duration <= 0.0 ? 1.0 : (now - travelStart) / duration;
+            if (t < 0) t = 0;
+            if (t > 1) t = 1;
+
+            double sx;
+            double sy;
+            if (leg.Kind == "fall")
+            {
+                // Та же физика, что и в обычном падении: ускорение вниз.
+                double dy = leg.Y1 - leg.Y0;
+                sx = leg.X0;
+                sy = leg.Y0 + dy * t * t;
+            }
+            else
+            {
+                sx = leg.X0 + (leg.X1 - leg.X0) * t;
+                sy = leg.Y0 + (leg.Y1 - leg.Y0) * t;
+            }
+
+            x = sx - work.Left;
+            y = sy - work.Top;
+        }
+
+        private void BeginTravelLeg(double now)
+        {
+            TravelLeg leg = travelLegs[travelIndex];
+
+            travelStart = now;
+            double duration = 0.0;
+
+            if (leg.Kind == "fall")
+            {
+                double dy = Math.Max(0.0, leg.Y1 - leg.Y0);
+                double gravity = 2600.0 * scale;
+                if (dy > 0.5 && gravity > 0.0)
+                    duration = Math.Sqrt(2.0 * dy / gravity) * 1000.0;
+            }
+            else if (leg.Kind == "land")
+            {
+                AnimClip clip = profile.Get("fall");
+                int frames = clip != null && clip.Count > 1
+                    ? clip.Count - 1
+                    : 0;
+                duration = frames * LandingFrameMs;
+            }
+            else
+            {
+                double dx = leg.X1 - leg.X0;
+                double dy = leg.Y1 - leg.Y0;
+                double distance = Math.Sqrt(dx * dx + dy * dy);
+                double speed = SpeedPxPerMs * TravelSpeedFactor;
+                if (distance > 0.5 && speed > 0.0)
+                    duration = distance / speed;
+            }
+
+            travelEnd = now + duration;
+
+            if (leg.Kind == "land")
+            {
+                mode = "land";
+                SetAnim("fall");
+            }
+            else
+            {
+                mode = leg.Kind;
+                string animName = leg.Kind;
+                if (profile.Get(animName) == null)
+                    animName = profile.Get("walk") != null ? "walk" : "stand";
+                SetAnim(animName);
+            }
+
+            if (leg.Dir != 0)
+                direction = leg.Dir;
+
+            lastRedraw = true;
+        }
+
+        private void ApplyLegEnd(TravelLeg leg)
+        {
+            Screen[] screens = Screen.AllScreens;
+            Screen screen = null;
+            if (leg.EndScreen >= 0 && leg.EndScreen < screens.Length)
+                screen = screens[leg.EndScreen];
+            if (screen == null)
+            {
+                Point point = new Point((int)Math.Round(leg.X1),
+                    (int)Math.Round(leg.Y1 + height / 2.0));
+                screen = Screen.FromPoint(point);
+            }
+
+            currentScreen = screen;
+            screenBounds = screen.Bounds;
+            work = AreaOf(screen);
+            x = leg.X1 - work.Left;
+            y = leg.Y1 - work.Top;
+            lastRedraw = true;
+        }
+
+        private void FinishTravel()
+        {
+            int target = travelTarget;
+            double absX = work.Left + x;
+            double absY = work.Top + y;
+
+            traveling = false;
+            travelLegActive = false;
+            travelLegs = null;
+            travelIndex = 0;
+            travelTarget = -1;
+
+            Screen[] screens = Screen.AllScreens;
+            if (target >= 0 && target < screens.Length)
+            {
+                currentScreen = screens[target];
+                screenBounds = currentScreen.Bounds;
+                work = AreaOf(currentScreen);
+                config.Screen = target;
+            }
+
+            x = absX - work.Left;
+            y = absY - work.Top;
+            ClampToWork();
+
+            mode = "stand";
+            SetAnim("stand");
+            nextDecision = Now + 2000.0 + random.Next(0, 1000);
+            DebugLog("travel done screen=" + target + " x=" +
+                Math.Round(x) + " y=" + Math.Round(y));
+            SaveConfigQuietly();
+            lastRedraw = true;
+            Present(Now);
+        }
+
+        private void CancelTravel(string reason)
+        {
+            if (!traveling)
+                return;
+
+            int absX = ScreenX;
+            int absY = ScreenY;
+            Point center = new Point(absX + width / 2, absY + height / 2);
+            Screen screen = Screen.FromPoint(center);
+            Screen[] screens = Screen.AllScreens;
+            int index = IndexOfScreen(screens, screen.DeviceName);
+
+            traveling = false;
+            travelLegActive = false;
+            travelLegs = null;
+            travelIndex = 0;
+            travelTarget = -1;
+
+            currentScreen = screen;
+            screenBounds = screen.Bounds;
+            work = AreaOf(screen);
+            x = absX - work.Left;
+            y = absY - work.Top;
+            if (index >= 0)
+                config.Screen = index;
+
+            DebugLog("travel cancel: " + reason);
+            SaveConfigQuietly();
+            lastRedraw = true;
+        }
+
         public void ApplySettings()
         {
+            CancelTravel("смена настроек");
+
             if (!config.AlwaysOnTop)
             {
                 gameWindow = IntPtr.Zero;
@@ -373,6 +964,12 @@ namespace TaskbarCompanion
         {
             DebugLog("reset state");
 
+            traveling = false;
+            travelLegActive = false;
+            travelLegs = null;
+            travelIndex = 0;
+            travelTarget = -1;
+
             menuPaused = false;
             gamePaused = false;
             pauseActive = false;
@@ -417,6 +1014,11 @@ namespace TaskbarCompanion
             x = center.X - work.Left - width / 2.0;
             y = center.Y - work.Top - height / 2.0;
             ClampToWork();
+            int screenIndex = IndexOfScreen(Screen.AllScreens,
+                screen.DeviceName);
+            if (screenIndex >= 0)
+                config.Screen = screenIndex;
+            SaveConfigQuietly();
             ApplyZOrder();
 
             double floor = work.Height - height;
@@ -459,6 +1061,11 @@ namespace TaskbarCompanion
             stateUntil += delta;
             moveStart += delta;
             moveEnd += delta;
+            if (traveling && travelLegActive)
+            {
+                travelStart += delta;
+                travelEnd += delta;
+            }
 
             // Страховка: не оставляем таймеры в далёком будущем.
             if (nextDecision > now + 10000.0)
@@ -707,7 +1314,9 @@ namespace TaskbarCompanion
                         Present(now);
                         return;
                     }
-                    if (mode == "walk" || mode == "climb" || mode == "crawl")
+                    if (traveling)
+                        UpdateTravel(now);
+                    else if (mode == "walk" || mode == "climb" || mode == "crawl")
                         UpdateLinearMove(now);
                     else if (mode == "fall")
                         UpdateFall(now, dt);
@@ -1113,6 +1722,11 @@ namespace TaskbarCompanion
 
         private void CheckWorkArea(double now)
         {
+            // Пока идёт переход между мониторами, экран и рабочую область
+            // меняет сам маршрут, а не слежение за окном.
+            if (traveling)
+                return;
+
             if (now - lastWorkCheck < 2000.0)
                 return;
             lastWorkCheck = now;
@@ -1597,6 +2211,7 @@ namespace TaskbarCompanion
         private void BeginDrag()
         {
             DebugLog("BeginDrag");
+            CancelTravel("перетаскивание");
             dragging = true;
             Point cursor = Cursor.Position;
             grabX = cursor.X - ScreenX;

@@ -142,6 +142,7 @@ namespace TaskbarCompanion
         public bool AlwaysOnTop = true;
         public bool GameMode = false;
         public bool DragMonitors = true;
+        public bool TravelAnimations = true;
 
         public static string ConfigPath
         {
@@ -172,6 +173,8 @@ namespace TaskbarCompanion
                         config.AlwaysOnTop = JsonUtil.GetBool(root, "alwaysOnTop", true);
                         config.GameMode = JsonUtil.GetBool(root, "gameMode", false);
                         config.DragMonitors = JsonUtil.GetBool(root, "dragMonitors", true);
+                        config.TravelAnimations = JsonUtil.GetBool(root,
+                            "travelAnimations", true);
                         if (config.Scale <= 0) config.Scale = 1.0;
                         if (config.Speed <= 0) config.Speed = 7;
                         if (!string.IsNullOrEmpty(config.Profile))
@@ -207,7 +210,9 @@ namespace TaskbarCompanion
             sb.AppendLine("  \"gameMode\": " +
                 (GameMode ? "true" : "false") + ",");
             sb.AppendLine("  \"dragMonitors\": " +
-                (DragMonitors ? "true" : "false"));
+                (DragMonitors ? "true" : "false") + ",");
+            sb.AppendLine("  \"travelAnimations\": " +
+                (TravelAnimations ? "true" : "false"));
             sb.AppendLine("}");
 
             File.WriteAllText(ConfigPath, sb.ToString(), new UTF8Encoding(false));
@@ -468,6 +473,12 @@ namespace TaskbarCompanion
             dragMonitors.Click += delegate { ToggleDragMonitors(); };
             menu.Items.Add(dragMonitors);
 
+            ToolStripMenuItem travelAnimations = new ToolStripMenuItem(
+                "Промежуточные анимации");
+            travelAnimations.Checked = config.TravelAnimations;
+            travelAnimations.Click += delegate { ToggleTravelAnimations(); };
+            menu.Items.Add(travelAnimations);
+
             ToolStripMenuItem autostart = new ToolStripMenuItem(
                 "Запускать при старте Windows");
             autostart.Checked = IsAutostartEnabled();
@@ -589,6 +600,12 @@ namespace TaskbarCompanion
         private void ToggleDragMonitors()
         {
             config.DragMonitors = !config.DragMonitors;
+            SaveConfig();
+        }
+
+        private void ToggleTravelAnimations()
+        {
+            config.TravelAnimations = !config.TravelAnimations;
             SaveConfig();
         }
 
