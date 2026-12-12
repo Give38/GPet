@@ -151,18 +151,21 @@ namespace TaskbarCompanion
             string dir = Path.GetDirectoryName(currentExe);
             string script = Path.Combine(Path.GetTempPath(), "gpet-update.cmd");
 
+            // Пути передаём аргументами, а не вписываем в cmd-файл:
+            // иначе кириллица в имени пользователя/папки ломает установку.
             StringBuilder sb = new StringBuilder();
             sb.AppendLine("@echo off");
             sb.AppendLine("ping 127.0.0.1 -n 3 > nul");
-            sb.AppendLine("\"" + setupFile + "\" /silent /dir=\"" + dir + "\"");
-            sb.AppendLine("start \"\" \"" + currentExe + "\"");
-            sb.AppendLine("del \"" + setupFile + "\" >nul 2>&1");
+            sb.AppendLine("\"%~1\" /silent /dir=\"%~3\"");
+            sb.AppendLine("start \"\" \"%~2\"");
+            sb.AppendLine("del \"%~1\" >nul 2>&1");
             sb.AppendLine("del \"%~f0\"");
 
-            File.WriteAllText(script, sb.ToString(), Encoding.Default);
+            File.WriteAllText(script, sb.ToString(), Encoding.ASCII);
 
             ProcessStartInfo info = new ProcessStartInfo("cmd.exe",
-                "/c \"" + script + "\"");
+                "/c \"\"" + script + "\" \"" + setupFile + "\" \"" +
+                currentExe + "\" \"" + dir + "\"\"");
             info.CreateNoWindow = true;
             info.WindowStyle = ProcessWindowStyle.Hidden;
             Process.Start(info);

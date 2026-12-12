@@ -475,7 +475,9 @@ namespace TaskbarCompanion
 
         private void UpdateWatchdog(double now)
         {
-            if (pauseActive)
+            // Перетаскивание — это тоже прогресс: питомца можно держать
+            // неподвижно дольше 30 секунд, и сбрасывать его нельзя.
+            if (pauseActive || dragging)
             {
                 lastProgress = now;
                 return;
@@ -684,7 +686,10 @@ namespace TaskbarCompanion
 
                 if (pauseActive)
                 {
-                    Present(now);
+                    // Пауза должна замораживать не только движение, но и
+                    // анимацию: иначе питомец «шагает» на месте под меню,
+                    // а после выхода из полноэкранной игры прыгает по кадрам.
+                    Present(pauseStart);
                     return;
                 }
 
