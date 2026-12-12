@@ -262,12 +262,28 @@ namespace TaskbarCompanion
             Screen[] screens = Screen.AllScreens;
             if (index < 0 || index >= screens.Length)
                 return;
+            if (index == config.Screen && screens[index].Bounds == screenBounds)
+                return;
+
+            bool wasTop = y <= 6.0 * scale;
 
             config.Screen = index;
             currentScreen = screens[index];
             screenBounds = currentScreen.Bounds;
             work = AreaOf(currentScreen);
-            ClampToWork();
+
+            // Переносим питомца на выбранный монитор и сразу ставим
+            // на поверхность, чтобы он не завис в воздухе.
+            double maxX = Math.Max(0, work.Width - width);
+            if (x < 0) x = 0;
+            else if (x > maxX) x = maxX;
+            y = wasTop ? 0 : Math.Max(0, work.Height - height);
+
+            mode = "stand";
+            SetAnim("stand");
+            // Сразу выбираем действие для новой поверхности: ходить,
+            // ползти по потолку или сесть, но уже не висеть в воздухе.
+            Decide(Now);
             lastRedraw = true;
             ApplyZOrder();
             Present(Now);
@@ -290,8 +306,9 @@ namespace TaskbarCompanion
             Rectangle area = AreaOf(currentScreen);
             if (area != work)
             {
+                Rectangle oldWork = work;
                 work = area;
-                ClampToWork();
+                RebaseAfterWorkChange(oldWork);
                 lastRedraw = true;
             }
             ApplyZOrder();
@@ -599,6 +616,53 @@ namespace TaskbarCompanion
             if (y < 0) y = 0;
             if (x > maxX) x = maxX;
             if (y > maxY) y = maxY;
+        }
+
+        // После смены рабочей области (панель задач, другой монитор)
+        // сохраняем привязку к поверхности: питомец не должен оставаться
+        // висеть в воздухе и ждать следующего решения.
+        private void RebaseAfterWorkChange(Rectangle oldWork)
+        {
+            double tol = 6.0 * scale;
+
+            bool wasBottom = y + height >= oldWork.Height - tol;
+            bool wasLeft = x <= tol;
+            bool wasRight = x + width >= oldWork.Width - tol;
+            bool wasTop = !wasBottom && y <= tol;
+
+            if (wasTop)
+                y = 0;
+            else if (wasBottom)
+                y = Math.Max(0, work.Height - height);
+
+            if (wasLeft)
+                x = 0;
+            else if (wasRight)
+                x = Math.Max(0, work.Width - width);
+
+            ClampToWork();
+
+            if (mode == "drag")
+                return;
+
+            // Движение рассчитывалось для старой области — начинаем
+            // решение заново, чтобы питомец сразу встал на поверхность.
+            if (mode == "walk" || mode == "climb" || mode == "crawl")
+            {
+                mode = "stand";
+                SetAnim("stand");
+                Decide(Now);
+                return;
+            }
+
+            double floor = work.Height - height;
+            if (y >= floor - 0.5)
+                return;
+
+            // Оказались в воздухе (например, убрали панель задач) —
+            // падаем сразу, не дожидаясь решения.
+            if (mode == "stand" || mode == "sit" || mode == "greet")
+                StartFall(Now);
         }
 
         private void OnTick(object sender, EventArgs e)
@@ -1048,22 +1112,34 @@ namespace TaskbarCompanion
                 return;
             lastWorkCheck = now;
 
-            // Мониторы могут переставляться (например, после полноэкранной
-            // игры), поэтому ориентируемся на тот экран, где реально окно.
-            Point center = new Point(ScreenX + width / 2, ScreenY + height / 2);
-            Screen screen = Screen.FromPoint(center);
             Screen[] screens = Screen.AllScreens;
+            Screen screen = null;
 
-            int index = -1;
-            for (int i = 0; i < screens.Length; i++)
+            if (config.DragMonitors)
             {
-                if (string.Equals(screens[i].DeviceName, screen.DeviceName,
-                        StringComparison.OrdinalIgnoreCase))
+                // Мониторы могут переставляться (например, после полноэкранной
+                // игры), поэтому ориентируемся на тот экран, где реально окно.
+                Point center = new Point(ScreenX + width / 2,
+                    ScreenY + height / 2);
+                screen = Screen.FromPoint(center);
+            }
+            else
+            {
+                // «Переход между мониторами» выключен: экран меняем только
+                // если текущий монитор пропал (отключили/переставили).
+                screen = FindScreen(screens, currentScreen.DeviceName);
+                if (screen == null)
                 {
-                    index = i;
-                    break;
+                    Point center = new Point(ScreenX + width / 2,
+                        ScreenY + height / 2);
+                    screen = Screen.FromPoint(center);
                 }
             }
+
+            if (screen == null)
+                return;
+
+            int index = IndexOfScreen(screens, screen.DeviceName);
 
             Rectangle area = AreaOf(screen);
             if (screen.Bounds == screenBounds && area == work &&
@@ -1072,6 +1148,7 @@ namespace TaskbarCompanion
 
             currentScreen = screen;
             screenBounds = screen.Bounds;
+            Rectangle oldWork = work;
             work = area;
 
             if (index >= 0 && index != config.Screen)
@@ -1087,8 +1164,30 @@ namespace TaskbarCompanion
                 }
             }
 
-            ClampToWork();
+            RebaseAfterWorkChange(oldWork);
             lastRedraw = true;
+        }
+
+        private static Screen FindScreen(Screen[] screens, string deviceName)
+        {
+            for (int i = 0; i < screens.Length; i++)
+            {
+                if (string.Equals(screens[i].DeviceName, deviceName,
+                        StringComparison.OrdinalIgnoreCase))
+                    return screens[i];
+            }
+            return null;
+        }
+
+        private static int IndexOfScreen(Screen[] screens, string deviceName)
+        {
+            for (int i = 0; i < screens.Length; i++)
+            {
+                if (string.Equals(screens[i].DeviceName, deviceName,
+                        StringComparison.OrdinalIgnoreCase))
+                    return i;
+            }
+            return -1;
         }
 
         private void ApplyZOrder()
@@ -1539,7 +1638,20 @@ namespace TaskbarCompanion
             else if (dx < -2) direction = -1;
 
             if (config.DragMonitors)
+            {
                 TrySwitchMonitor();
+            }
+            else
+            {
+                // «Переход между мониторами» выключен — не даём утащить
+                // питомца за пределы текущего монитора.
+                double maxX = Math.Max(0, work.Width - width);
+                double maxY = Math.Max(0, work.Height - height);
+                if (x < 0) x = 0;
+                else if (x > maxX) x = maxX;
+                if (y < 0) y = 0;
+                else if (y > maxY) y = maxY;
+            }
 
             Present(now);
         }
