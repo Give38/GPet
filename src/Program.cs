@@ -395,7 +395,7 @@ namespace TaskbarCompanion
             modelHeader.Enabled = false;
             menu.Items.Add(modelHeader);
 
-            ToolStripMenuItem models = new ToolStripMenuItem("Сменить модель");
+            ToolStripMenuItem models = new ToolStripMenuItem("Модель компаньона");
             List<ProfileEntry> entries = PetProfile.Discover(profile.Dir);
             for (int i = 0; i < entries.Count; i++)
             {
@@ -447,15 +447,15 @@ namespace TaskbarCompanion
             walkTaskbar.Click += delegate { ToggleWalkOnTaskbar(); };
             menu.Items.Add(walkTaskbar);
 
-            ToolStripMenuItem zorder = new ToolStripMenuItem("Расположение окна");
+            ToolStripMenuItem zorder = new ToolStripMenuItem("Расположение компаньона");
             ToolStripMenuItem front = new ToolStripMenuItem(
-                "Всегда на переднем плане");
+                "Всегда впереди");
             front.Checked = config.AlwaysOnTop;
             front.Click += delegate { SetAlwaysOnTop(true); };
             zorder.DropDownItems.Add(front);
 
             ToolStripMenuItem back = new ToolStripMenuItem(
-                "Всегда на заднем плане");
+                "Всегда позади");
             back.Checked = !config.AlwaysOnTop;
             back.Click += delegate { SetAlwaysOnTop(false); };
             zorder.DropDownItems.Add(back);
@@ -468,7 +468,7 @@ namespace TaskbarCompanion
             menu.Items.Add(game);
 
             ToolStripMenuItem dragMonitors = new ToolStripMenuItem(
-                "Переход между мониторами");
+                "Перетаскивание между мониторами");
             dragMonitors.Checked = config.DragMonitors;
             dragMonitors.Click += delegate { ToggleDragMonitors(); };
             menu.Items.Add(dragMonitors);

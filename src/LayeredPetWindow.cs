@@ -451,23 +451,108 @@ namespace TaskbarCompanion
 
                 if (!vertical)
                 {
-                    // По горизонтали питомец всегда идёт по полу: если он
-                    // на стене или потолке — сначала падает.
-                    if (surface != "floor")
+                    // Стык с соседним монитором и разница высот полов.
+                    double seamX = dir > 0
+                        ? nextBounds.Left
+                        : nextBounds.Right - width;
+                    double stepY = floorNext - floorCur;
+
+                    if (stepY < -0.5)
                     {
-                        AddFall(legs, px, py, floorCur, cur);
-                        py = floorCur;
-                        surface = "floor";
+                        // Соседний монитор выше: лезем по видимому краю
+                        // своего (нижнего) монитора, а на нужной высоте
+                        // переходим на соседний, а не карабкаемся в
+                        // невидимой зоне над ним.
+                        double climbX = dir > 0
+                            ? curWork.Right - width
+                            : curWork.Left;
+                        double tol = 6.0 * scale;
+
+                        bool onNeededWall =
+                            (dir > 0 && surface == "wall-r") ||
+                            (dir < 0 && surface == "wall-l");
+                        bool onNeededCeiling =
+                            surface == "ceiling" &&
+                            Math.Abs(px - climbX) <= tol;
+
+                        if (onNeededWall || onNeededCeiling)
+                        {
+                            // Уже ползём по нужному краю — не спрыгиваем,
+                            // а продолжаем подъём к цели.
+                        }
+                        else if (surface == "ceiling")
+                        {
+                            // По потолку доползаем до нужного края.
+                            if (Math.Abs(climbX - px) > 0.5)
+                            {
+                                double crawlDir = climbX >= px ? 1 : -1;
+                                AddLeg(legs, "crawl", px, py, climbX, py,
+                                    cur, crawlDir);
+                                px = climbX;
+                            }
+                        }
+                        else
+                        {
+                            // На полу, чужой стене или в воздухе —
+                            // сначала спускаемся на пол и идём к краю.
+                            if (surface != "floor")
+                            {
+                                AddFall(legs, px, py, floorCur, cur);
+                                py = floorCur;
+                                surface = "floor";
+                            }
+                            if (Math.Abs(climbX - px) > 0.5)
+                            {
+                                double walkDir = climbX >= px ? 1 : -1;
+                                AddLeg(legs, "walk", px, py, climbX,
+                                    floorCur, cur, walkDir);
+                                px = climbX;
+                                py = floorCur;
+                            }
+                        }
+
+                        if (Math.Abs(floorNext - py) > 0.5)
+                        {
+                            AddLeg(legs, "climb", px, py, px, floorNext,
+                                cur, dir);
+                        }
+                        py = floorNext;
+
+                        if (Math.Abs(seamX - px) > 0.5)
+                        {
+                            AddLeg(legs, "walk", px, py, seamX, floorNext,
+                                next, dir);
+                            px = seamX;
+                        }
+                    }
+                    else
+                    {
+                        // Полы на одной высоте или соседний монитор
+                        // ниже: идём по полу до стыка (и падаем на пол
+                        // соседа, если он ниже).
+                        if (surface != "floor")
+                        {
+                            AddFall(legs, px, py, floorCur, cur);
+                            py = floorCur;
+                            surface = "floor";
+                        }
+
+                        if (Math.Abs(seamX - px) > 0.5)
+                        {
+                            double walkDir = seamX >= px ? 1 : -1;
+                            AddLeg(legs, "walk", px, py, seamX, floorCur,
+                                next, walkDir);
+                            px = seamX;
+                            py = floorCur;
+                        }
+
+                        if (stepY > 0.5)
+                        {
+                            AddFall(legs, px, py, floorNext, next);
+                            py = floorNext;
+                        }
                     }
 
-                    double targetX = dir > 0
-                        ? nextWork.Left
-                        : nextWork.Right - width;
-                    double walkDir = targetX >= px ? 1 : -1;
-                    AddLeg(legs, "walk", px, py, targetX, floorNext, next,
-                        walkDir);
-                    px = targetX;
-                    py = floorNext;
                     surface = "floor";
                     cur = next;
                     continue;
