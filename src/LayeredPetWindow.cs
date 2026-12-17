@@ -25,6 +25,10 @@ namespace TaskbarCompanion
         // Меняйте этот коэффициент: 1.0 — обычная скорость, 4.0 — вчетверо.
         private const double TravelSpeedFactor = 4.0;
 
+        // Скорость лёгкого подскока вверх при переходе с панели задач
+        // на пол под ней (включённые «Промежуточные анимации»).
+        private const double TaskbarHopSpeed = 380.0;
+
         public event Action RightClicked;
 
         // Отладочные переключатели из окружения (в обычной работе не задаются).
@@ -402,6 +406,13 @@ namespace TaskbarCompanion
                 return false;
             }
 
+            StartTravelLegs(legs, target, "travel start -> screen " + target);
+            return true;
+        }
+
+        private void StartTravelLegs(List<TravelLeg> legs, int target,
+            string label)
+        {
             traveling = true;
             travelTarget = target;
             travelLegs = legs;
@@ -410,7 +421,7 @@ namespace TaskbarCompanion
             config.Screen = target;
 
             StringBuilder log = new StringBuilder();
-            log.Append("travel start -> screen " + target + ":");
+            log.Append(label + ":");
             for (int i = 0; i < legs.Count; i++)
             {
                 log.Append(" [");
@@ -422,7 +433,6 @@ namespace TaskbarCompanion
                 log.Append("]");
             }
             DebugLog(log.ToString());
-            return true;
         }
 
         private List<TravelLeg> BuildTravelPlan(int target)
@@ -930,9 +940,19 @@ namespace TaskbarCompanion
             y = absY - work.Top;
             ClampToWork();
 
-            mode = "stand";
-            SetAnim("stand");
-            nextDecision = Now + 2000.0 + random.Next(0, 1000);
+            double floor = work.Height - height;
+            if (y < floor - 0.5)
+            {
+                // Пол успел измениться во время перехода (например,
+                // переключили панель задач) — сразу падаем на него.
+                StartFall(Now);
+            }
+            else
+            {
+                mode = "stand";
+                SetAnim("stand");
+                nextDecision = Now + 2000.0 + random.Next(0, 1000);
+            }
             DebugLog("travel done screen=" + target + " x=" +
                 Math.Round(x) + " y=" + Math.Round(y));
             SaveConfigQuietly();
@@ -969,6 +989,163 @@ namespace TaskbarCompanion
             DebugLog("travel cancel: " + reason);
             SaveConfigQuietly();
             lastRedraw = true;
+        }
+
+        // Переключение «Ходить по панели задач». Если персонаж на полу и
+        // включены «Промежуточные анимации», переходим на новую высоту
+        // пола плавно; если он лезет по стене/потолку или падает — не
+        // сбиваем действие и сохраняем абсолютную позицию.
+        public void ApplyWalkOnTaskbarChange()
+        {
+            Rectangle oldWork = work;
+            Rectangle newWork = AreaOf(currentScreen);
+
+            if (newWork == oldWork)
+            {
+                ApplyZOrder();
+                Present(Now);
+                return;
+            }
+
+            bool bottomOnly =
+                oldWork.Left == newWork.Left &&
+                oldWork.Top == newWork.Top &&
+                oldWork.Width == newWork.Width &&
+                newWork.Bottom != oldWork.Bottom;
+
+            if (traveling)
+            {
+                if (bottomOnly)
+                {
+                    // Маршрут между мониторами не прерываем: он использует
+                    // абсолютные координаты, а новая область применится
+                    // при завершении перехода.
+                    ApplyZOrder();
+                    Present(Now);
+                    return;
+                }
+                CancelTravel("смена настроек");
+                work = newWork;
+                RebaseAfterWorkChange(oldWork);
+                lastRedraw = true;
+                ApplyZOrder();
+                Present(Now);
+                return;
+            }
+
+            double tol = 5.0 * scale;
+            bool onFloor = y + height >= oldWork.Height - tol;
+            bool surfaceMove = mode == "climb" || mode == "crawl";
+            bool floorState = onFloor && !surfaceMove &&
+                              mode != "fall" && mode != "drag";
+
+            if (bottomOnly && floorState)
+            {
+                if (config.TravelAnimations &&
+                    TryStartTaskbarTransition(oldWork, newWork))
+                {
+                    lastRedraw = true;
+                    ApplyZOrder();
+                    Present(Now);
+                    return;
+                }
+
+                // Без «Промежуточных анимаций» — как раньше, сразу на пол.
+                work = newWork;
+                RebaseAfterWorkChange(oldWork);
+                lastRedraw = true;
+                ApplyZOrder();
+                Present(Now);
+                return;
+            }
+
+            if (bottomOnly)
+            {
+                // Персонаж не на полу (карабкается, ползёт по потолку или
+                // падает) — продолжаем текущее действие как есть.
+                int absX = ScreenX;
+                int absY = ScreenY;
+                work = newWork;
+                x = absX - work.Left;
+                y = absY - work.Top;
+                lastRedraw = true;
+                ApplyZOrder();
+                Present(Now);
+                return;
+            }
+
+            work = newWork;
+            RebaseAfterWorkChange(oldWork);
+            lastRedraw = true;
+            ApplyZOrder();
+            Present(Now);
+        }
+
+        private bool TryStartTaskbarTransition(Rectangle oldWork,
+            Rectangle newWork)
+        {
+            Screen[] screens = Screen.AllScreens;
+            int index = IndexOfScreen(screens, currentScreen.DeviceName);
+            if (index < 0)
+                index = config.Screen;
+            if (index < 0 || index >= screens.Length)
+                return false;
+
+            double oldFloor = oldWork.Bottom - height;
+            double newFloor = newWork.Bottom - height;
+
+            if (newFloor < oldFloor)
+            {
+                // Были под панелью задач — идём к ближайшему краю экрана
+                // и карабкаемся до уровня панели задач.
+                double px = ScreenX;
+                double py = oldFloor;
+                double leftX = oldWork.Left;
+                double rightX = oldWork.Right - width;
+                bool edgeLeft = Math.Abs(px - leftX) <= Math.Abs(px - rightX);
+                double edgeX = edgeLeft ? leftX : rightX;
+
+                List<TravelLeg> legs = new List<TravelLeg>();
+                if (Math.Abs(edgeX - px) > 0.5)
+                {
+                    AddLeg(legs, "walk", px, py, edgeX, py, index,
+                        edgeX >= px ? 1 : -1);
+                }
+                if (Math.Abs(newFloor - py) > 0.5)
+                {
+                    AddLeg(legs, "climb", edgeX, py, edgeX, newFloor, index,
+                        edgeLeft ? -1 : 1);
+                }
+                if (legs.Count == 0)
+                    return false;
+
+                work = newWork;
+                StartTravelLegs(legs, index, "taskbar travel up");
+                return true;
+            }
+
+            if (newFloor > oldFloor)
+            {
+                // Были на панели задач — слегка подпрыгиваем и спрыгиваем
+                // на пол под ней.
+                int absX = ScreenX;
+                int absY = ScreenY;
+                work = newWork;
+                x = absX - work.Left;
+                y = absY - work.Top;
+
+                pendingGreet = false;
+                mode = "fall";
+                SetAnim("jump");
+                flyVx = 0;
+                flyVy = -TaskbarHopSpeed * scale;
+                bounced = false;
+                lastRedraw = true;
+                DebugLog("taskbar travel down: hop from y=" + Math.Round(y));
+                return true;
+            }
+
+            return false;
         }
 
         public void ApplySettings()

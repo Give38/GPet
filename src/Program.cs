@@ -575,7 +575,7 @@ namespace TaskbarCompanion
         {
             config.WalkOnTaskbar = !config.WalkOnTaskbar;
             if (pet != null)
-                pet.ApplySettings();
+                pet.ApplyWalkOnTaskbarChange();
             SaveConfig();
         }
 
