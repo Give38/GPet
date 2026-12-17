@@ -244,8 +244,9 @@ namespace TaskbarCompanion
                 DebugLog("InitSurface failed: " + ex.Message);
             }
 
-            Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
-                Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+            // Не сбрасываем «Всегда позади» на HWND_TOPMOST при смене
+            // модели: порядок окон должен соответствовать настройке.
+            ApplyZOrder();
 
             direction = 1;
             mode = "stand";
