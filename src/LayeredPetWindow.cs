@@ -839,10 +839,9 @@ namespace TaskbarCompanion
             else if (leg.Kind == "land")
             {
                 AnimClip clip = profile.Get("fall");
-                int frames = clip != null && clip.Count > 1
-                    ? clip.Count - 1
-                    : 0;
-                duration = frames * LandingFrameMs;
+                duration = clip != null
+                    ? clip.LandingDurationMs(LandingFrameMs)
+                    : 0.0;
             }
             else
             {
@@ -1408,8 +1407,8 @@ namespace TaskbarCompanion
                     else if (mode == "land")
                     {
                         AnimClip fallClip = profile.Get("fall");
-                        double landDuration = fallClip != null && fallClip.Count > 1
-                            ? (fallClip.Count - 1) * LandingFrameMs
+                        double landDuration = fallClip != null
+                            ? fallClip.LandingDurationMs(LandingFrameMs)
                             : 0.0;
                         if (now - animStart >= landDuration)
                             SetStand();
@@ -1701,7 +1700,11 @@ namespace TaskbarCompanion
         private void Sit(double now)
         {
             AnimClip clip = profile.Get("sit");
-            double animMs = clip != null ? Math.Max(100.0, clip.Count * 100.0) : 100.0;
+            double animMs = clip != null
+                ? (clip.FrameMs != null && clip.FrameMs.Length == clip.Count
+                    ? Math.Max(100.0, clip.DurationMs)
+                    : Math.Max(100.0, clip.Count * 100.0))
+                : 100.0;
 
             DebugLog("sit: " + Math.Round(animMs) + " ms animation + 5 s hold");
             mode = "sit";
@@ -1771,10 +1774,12 @@ namespace TaskbarCompanion
                 return 0;
 
             int count = clip.Count;
-            double duration = clip.DurationMs > 1 ? clip.DurationMs : 1000.0;
             double t = Now - animStart;
             if (t < 0) t = 0;
+            if (clip.FrameMs != null && clip.FrameMs.Length == count)
+                return clip.FrameAt(t, true);
 
+            double duration = clip.DurationMs > 1 ? clip.DurationMs : 1000.0;
             double pos = t * count / duration;
             return ((int)Math.Floor(pos)) % count;
         }
@@ -2165,23 +2170,22 @@ namespace TaskbarCompanion
             }
             else if (mode == "drag")
             {
-                frame = 0;
+                frame = clip.FrameMs != null && clip.FrameMs.Length == count
+                    ? clip.FrameAt(t, true) : 0;
             }
             else if (mode == "land")
             {
-                int landingFrames = Math.Max(1, count - 1);
-                double landDuration = landingFrames * LandingFrameMs;
-                double landPos = t / landDuration;
-                if (landPos >= 1.0)
-                    frame = count - 1;
-                else
-                    frame = 1 + (int)Math.Floor(landPos * landingFrames);
-                if (frame >= count) frame = count - 1;
+                frame = clip.LandingFrameAt(t, LandingFrameMs);
             }
             else if (anim == "fall")
             {
                 // В полёте — только первый кадр.
                 frame = 0;
+            }
+            else if (clip.FrameMs != null && clip.FrameMs.Length == count)
+            {
+                bool loop = mode != "greet" && mode != "sit" && anim != "jump";
+                frame = clip.FrameAt(t, loop);
             }
             else
             {
