@@ -17,62 +17,80 @@ namespace TaskbarCompanion
     static class UpdateChecker
     {
         private const string LatestReleaseUrl =
-            "https://api.github.com/repos/Give38/GPet/releases/latest";
+            "https://github.com/Give38/GPet/releases/latest";
+        private const string DownloadUrlPrefix =
+            "https://github.com/Give38/GPet/releases/download/";
         private const string AppAssetPrefix = "GPetSetup-";
 
         public static UpdateInfo FindLatest()
         {
             PrepareTls();
 
+            // Страницу последнего релиза берём обычным редиректом с github.com,
+            // а не через api.github.com: у анонимного API лимит 60 запросов
+            // в час на IP, и проверка обновлений начинала падать с 403.
             HttpWebRequest request = (HttpWebRequest)WebRequest.Create(
                 LatestReleaseUrl);
             request.UserAgent = "GivePet-Updater";
-            request.Accept = "application/vnd.github+json";
+            request.Accept = "text/html,application/xhtml+xml";
+            request.Method = "HEAD";
+            request.AllowAutoRedirect = false;
             request.Timeout = 15000;
             request.ReadWriteTimeout = 15000;
 
-            using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
-            using (Stream stream = response.GetResponseStream())
-            using (StreamReader reader = new StreamReader(stream))
+            string location = null;
+            try
             {
-                string json = reader.ReadToEnd();
-                Dictionary<string, object> root = JsonUtil.ParseObject(json);
-                if (root == null)
-                    return null;
-
-                string tag = JsonUtil.GetString(root, "tag_name");
-                string version = tag.TrimStart('v', 'V');
-                if (string.IsNullOrEmpty(version))
-                    return null;
-
-                UpdateInfo info = new UpdateInfo();
-                info.Version = version;
-
-                object[] assets = JsonUtil.Get(root, "assets") as object[];
-                if (assets != null)
-                {
-                    for (int i = 0; i < assets.Length; i++)
-                    {
-                        Dictionary<string, object> asset =
-                            assets[i] as Dictionary<string, object>;
-                        if (asset == null)
-                            continue;
-
-                        string name = JsonUtil.GetString(asset, "name");
-                        if (name.StartsWith(AppAssetPrefix,
-                                StringComparison.OrdinalIgnoreCase) &&
-                            name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-                        {
-                            info.DownloadUrl = JsonUtil.GetString(asset,
-                                "browser_download_url");
-                            info.Size = JsonUtil.GetInt(asset, "size", 0);
-                            break;
-                        }
-                    }
-                }
-
-                return info;
+                using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
+                    location = response.Headers["Location"];
             }
+            catch (WebException ex)
+            {
+                HttpWebResponse response = ex.Response as HttpWebResponse;
+                if (response == null || (int)response.StatusCode < 300 ||
+                    (int)response.StatusCode >= 400)
+                    throw;
+                using (response)
+                    location = response.Headers["Location"];
+            }
+
+            string version = ParseVersionFromLocation(location);
+            if (string.IsNullOrEmpty(version))
+                throw new InvalidDataException(
+                    "Не удалось определить последнюю версию.");
+
+            UpdateInfo info = new UpdateInfo();
+            info.Version = version;
+            info.Size = 0;
+            info.DownloadUrl = DownloadUrlPrefix + "v" + version + "/" +
+                AppAssetPrefix + version + ".exe";
+            return info;
+        }
+
+        private static string ParseVersionFromLocation(string location)
+        {
+            if (string.IsNullOrEmpty(location))
+                return "";
+            const string marker = "/releases/tag/";
+            int index = location.IndexOf(marker,
+                StringComparison.OrdinalIgnoreCase);
+            if (index < 0)
+                return "";
+            string tag = location.Substring(index + marker.Length);
+            int cut = tag.IndexOfAny(new char[] { '?', '#' });
+            if (cut >= 0)
+                tag = tag.Substring(0, cut);
+            tag = tag.Trim().Trim('/');
+            try
+            {
+                tag = Uri.UnescapeDataString(tag);
+            }
+            catch
+            {
+            }
+            if (tag.StartsWith("v", StringComparison.OrdinalIgnoreCase))
+                tag = tag.Substring(1);
+            return tag.Trim();
         }
 
         private static void PrepareTls()
