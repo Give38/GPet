@@ -1024,11 +1024,41 @@ namespace TaskbarCompanion
                         "Не удалось загрузить ни одного кадра модели:\r\n" +
                         profile.SpritePath);
 
-                Rectangle bounds = FindUnionBounds(images);
+                // Видимые границы каждого кадра, затем каждой анимации.
+                Dictionary<string, Rectangle> imageBounds =
+                    new Dictionary<string, Rectangle>(StringComparer.OrdinalIgnoreCase);
+                Rectangle bounds = Rectangle.Empty;
+                foreach (KeyValuePair<string, Bitmap> pair in images)
+                {
+                    Rectangle b = FindOpaqueBounds(pair.Value);
+                    imageBounds[pair.Key] = b;
+                    bounds = UnionRect(bounds, b);
+                }
                 if (bounds.Width <= 0 || bounds.Height <= 0)
                     throw new InvalidDataException(
                         "Спрайты модели полностью прозрачные:\r\n" +
                         profile.SpritePath);
+
+                Dictionary<RawClip, Rectangle> clipBounds =
+                    new Dictionary<RawClip, Rectangle>();
+                Rectangle floorBounds = Rectangle.Empty;
+                for (int i = 0; i < clips.Count; i++)
+                {
+                    RawClip clip = clips[i];
+                    Rectangle cb = Rectangle.Empty;
+                    for (int k = 0; k < clip.Frames.Count; k++)
+                    {
+                        Rectangle fb;
+                        if (imageBounds.TryGetValue(
+                                clip.Frames[k].ImageKey, out fb))
+                            cb = UnionRect(cb, fb);
+                    }
+                    clipBounds[clip] = cb;
+                    if (!IsSurfaceClip(clip.Name))
+                        floorBounds = UnionRect(floorBounds, cb);
+                }
+                if (floorBounds.Width <= 0 || floorBounds.Height <= 0)
+                    floorBounds = bounds;
 
                 int maxDim = Math.Max(bounds.Width, bounds.Height);
                 double scale = maxDim > TargetFrameSize
@@ -1060,6 +1090,39 @@ namespace TaskbarCompanion
                     for (int row = 0; row < rows; row++)
                     {
                         RawClip clip = clips[row];
+                        // У Shimeji у каждой позы своя опорная точка. Чтобы
+                        // персонаж не «висел» в стороне от стены или потолка,
+                        // выравниваем кадры по нужному краю: лазание — по
+                        // правому краю (после отражения — по левому), ползание
+                        // по потолку — по верху, остальные — по низу.
+                        Rectangle src = IsSurfaceClip(clip.Name)
+                            ? clipBounds[clip] : floorBounds;
+                        int destW = Math.Max(1, (int)Math.Round(src.Width * scale));
+                        int destH = Math.Max(1, (int)Math.Round(src.Height * scale));
+                        if (destW > frameW) destW = frameW;
+                        if (destH > frameH) destH = frameH;
+                        int destX;
+                        int destY;
+                        if (string.Equals(clip.Name, "climb",
+                                StringComparison.OrdinalIgnoreCase))
+                        {
+                            destX = frameW - destW;
+                            destY = frameH - destH;
+                        }
+                        else if (string.Equals(clip.Name, "crawl",
+                                StringComparison.OrdinalIgnoreCase))
+                        {
+                            destX = (frameW - destW) / 2;
+                            destY = 0;
+                        }
+                        else
+                        {
+                            destX = (frameW - destW) / 2;
+                            destY = frameH - destH;
+                        }
+                        if (destX < 0) destX = 0;
+                        if (destY < 0) destY = 0;
+
                         for (int col = 0; col < clip.Frames.Count; col++)
                         {
                             Bitmap image = images[clip.Frames[col].ImageKey];
@@ -1067,12 +1130,12 @@ namespace TaskbarCompanion
                             // Спрайты Shimeji нарисованы лицом влево;
                             // отражаем их, чтобы работало штатное
                             // отражение при движении влево.
-                            g.TranslateTransform(col * frameW + frameW,
-                                row * frameH);
+                            g.TranslateTransform(col * frameW + destX + destW,
+                                row * frameH + destY);
                             g.ScaleTransform(-1, 1);
                             g.DrawImage(image,
-                                new Rectangle(0, 0, frameW, frameH),
-                                bounds.X, bounds.Y, bounds.Width, bounds.Height,
+                                new Rectangle(0, 0, destW, destH),
+                                src.X, src.Y, src.Width, src.Height,
                                 GraphicsUnit.Pixel, attrs);
                         }
                     }
@@ -1113,39 +1176,54 @@ namespace TaskbarCompanion
             }
         }
 
-        private static Rectangle FindUnionBounds(Dictionary<string, Bitmap> images)
+        private static bool IsSurfaceClip(string name)
+        {
+            return string.Equals(name, "climb", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(name, "crawl", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static Rectangle UnionRect(Rectangle a, Rectangle b)
+        {
+            if (a.Width <= 0 || a.Height <= 0)
+                return b;
+            if (b.Width <= 0 || b.Height <= 0)
+                return a;
+            int left = Math.Min(a.Left, b.Left);
+            int top = Math.Min(a.Top, b.Top);
+            int right = Math.Max(a.Right, b.Right);
+            int bottom = Math.Max(a.Bottom, b.Bottom);
+            return new Rectangle(left, top, right - left, bottom - top);
+        }
+
+        private static Rectangle FindOpaqueBounds(Bitmap bmp)
         {
             int minX = int.MaxValue, minY = int.MaxValue;
             int maxX = -1, maxY = -1;
-            foreach (KeyValuePair<string, Bitmap> pair in images)
+            Rectangle rect = new Rectangle(0, 0, bmp.Width, bmp.Height);
+            BitmapData data = bmp.LockBits(rect, ImageLockMode.ReadOnly,
+                PixelFormat.Format32bppArgb);
+            try
             {
-                Bitmap bmp = pair.Value;
-                Rectangle rect = new Rectangle(0, 0, bmp.Width, bmp.Height);
-                BitmapData data = bmp.LockBits(rect, ImageLockMode.ReadOnly,
-                    PixelFormat.Format32bppArgb);
-                try
+                int stride = data.Stride;
+                byte[] bytes = new byte[stride * bmp.Height];
+                Marshal.Copy(data.Scan0, bytes, 0, bytes.Length);
+                for (int y = 0; y < bmp.Height; y++)
                 {
-                    int stride = data.Stride;
-                    byte[] bytes = new byte[stride * bmp.Height];
-                    Marshal.Copy(data.Scan0, bytes, 0, bytes.Length);
-                    for (int y = 0; y < bmp.Height; y++)
+                    int row = y * stride;
+                    for (int x = 0; x < bmp.Width; x++)
                     {
-                        int row = y * stride;
-                        for (int x = 0; x < bmp.Width; x++)
-                        {
-                            if (bytes[row + x * 4 + 3] <= 8)
-                                continue;
-                            if (x < minX) minX = x;
-                            if (x > maxX) maxX = x;
-                            if (y < minY) minY = y;
-                            if (y > maxY) maxY = y;
-                        }
+                        if (bytes[row + x * 4 + 3] <= 8)
+                            continue;
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
                     }
                 }
-                finally
-                {
-                    bmp.UnlockBits(data);
-                }
+            }
+            finally
+            {
+                bmp.UnlockBits(data);
             }
             if (maxX < minX || maxY < minY)
                 return Rectangle.Empty;
