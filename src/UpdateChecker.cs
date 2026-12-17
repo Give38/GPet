@@ -90,35 +90,62 @@ namespace TaskbarCompanion
 
         public static bool IsNewer(string candidate, string current)
         {
-            int[] left = ParseVersion(candidate);
-            int[] right = ParseVersion(current);
-            int count = Math.Max(left.Length, right.Length);
+            string left = string.IsNullOrEmpty(candidate) ? "" : candidate.TrimStart('v', 'V');
+            string right = string.IsNullOrEmpty(current) ? "" : current.TrimStart('v', 'V');
+            string[] leftParts = left.Split('.');
+            string[] rightParts = right.Split('.');
+            int count = Math.Max(leftParts.Length, rightParts.Length);
 
             for (int i = 0; i < count; i++)
             {
-                int a = i < left.Length ? left[i] : 0;
-                int b = i < right.Length ? right[i] : 0;
+                int a = 0;
+                int b = 0;
+                string leftSuffix = "";
+                string rightSuffix = "";
+                if (i < leftParts.Length)
+                    ParsePart(leftParts[i], out a, out leftSuffix);
+                if (i < rightParts.Length)
+                    ParsePart(rightParts[i], out b, out rightSuffix);
                 if (a != b)
                     return a > b;
+
+                int suffixCompare = CompareSuffix(leftSuffix, rightSuffix);
+                if (suffixCompare != 0)
+                    return suffixCompare > 0;
             }
             return false;
         }
 
-        private static int[] ParseVersion(string version)
+        private static void ParsePart(string part, out int number, out string suffix)
         {
-            if (string.IsNullOrEmpty(version))
-                return new int[0];
+            number = 0;
+            suffix = "";
+            if (string.IsNullOrEmpty(part))
+                return;
 
-            string[] parts = version.TrimStart('v', 'V').Split('.');
-            List<int> numbers = new List<int>();
-            for (int i = 0; i < parts.Length; i++)
+            int i = 0;
+            while (i < part.Length && part[i] >= '0' && part[i] <= '9')
             {
-                int value;
-                if (!int.TryParse(parts[i], out value))
-                    break;
-                numbers.Add(value);
+                int digit = part[i] - '0';
+                if (number <= (int.MaxValue - digit) / 10)
+                    number = number * 10 + digit;
+                i++;
             }
-            return numbers.ToArray();
+            if (i < part.Length)
+                suffix = part.Substring(i).Trim().ToLowerInvariant();
+        }
+
+        private static int CompareSuffix(string left, string right)
+        {
+            if (string.Equals(left, right, StringComparison.Ordinal))
+                return 0;
+            // 0.3.1a — исправление после 0.3.1, поэтому буквенный суффикс
+            // считается новее версии без суффикса.
+            if (string.IsNullOrEmpty(left))
+                return -1;
+            if (string.IsNullOrEmpty(right))
+                return 1;
+            return string.CompareOrdinal(left, right);
         }
 
         public static string Download(UpdateInfo info)
