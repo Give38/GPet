@@ -62,6 +62,7 @@ namespace TaskbarCompanion
         private int staticFrame;
         private double nextDecision;
         private double stateUntil;
+        private bool pendingGreet;
 
         private double moveStart;
         private double moveEnd;
@@ -75,6 +76,8 @@ namespace TaskbarCompanion
         private int grabY;
         private double dragDownTime;
         private double dragTravel;
+        private string dragStartMode = "stand";
+        private string dragStartAnim = "stand";
         private Point lastMovePoint;
         private double lastMoveTime;
         private double velocityX;
@@ -247,11 +250,15 @@ namespace TaskbarCompanion
             Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
                 Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
 
+            dragStartMode = "stand";
+            dragStartAnim = "stand";
+
             direction = 1;
             mode = "stand";
             anim = "stand";
             animStart = Now;
             staticPose = false;
+            pendingGreet = false;
             nextDecision = Now + 1500.0;
 
             Present(Now);
@@ -1025,6 +1032,7 @@ namespace TaskbarCompanion
 
         public void Greet()
         {
+            pendingGreet = false;
             DebugLog("Greet: mode=" + mode + " dragging=" + dragging);
             if (dragging)
                 return;
@@ -1059,6 +1067,7 @@ namespace TaskbarCompanion
             gamePaused = false;
             pauseActive = false;
             dragging = false;
+            pendingGreet = false;
             gameWindow = IntPtr.Zero;
             gameFullscreen = false;
 
@@ -1744,6 +1753,15 @@ namespace TaskbarCompanion
 
         private void SetStand()
         {
+            double floorTolerance = 5.0 * scale;
+            if (pendingGreet &&
+                y + height >= work.Height - floorTolerance)
+            {
+                pendingGreet = false;
+                DebugLog("pending greet after landing");
+                Greet();
+                return;
+            }
             mode = "stand";
             bool animate = random.NextDouble() < IdleAnimChance;
             DebugLog("stand: " + (animate ? "animation" : "still"));
@@ -2296,6 +2314,8 @@ namespace TaskbarCompanion
         private void BeginDrag()
         {
             DebugLog("BeginDrag");
+            dragStartMode = mode;
+            dragStartAnim = anim;
             CancelTravel("перетаскивание");
             dragging = true;
             Point cursor = Cursor.Position;
@@ -2411,11 +2431,13 @@ namespace TaskbarCompanion
             bool wasClick = dragTravel < 6.0 && now - dragDownTime < 600.0;
             if (wasClick)
             {
-                DebugLog("EndDrag click");
-                Greet();
+                DebugLog("EndDrag click (was " + dragStartMode + "/" +
+                    dragStartAnim + ")");
+                HandleClick();
                 return;
             }
 
+            pendingGreet = false;
             DebugLog("EndDrag throw travel=" + dragTravel + " vx=" + velocityX +
                 " vy=" + velocityY);
 
@@ -2481,6 +2503,55 @@ namespace TaskbarCompanion
             flyVy = vy;
             bounced = false;
             Present(now);
+        }
+
+        private void HandleClick()
+        {
+            double tolerance = 5.0 * scale;
+            bool onFloor = y + height >= work.Height - tolerance;
+
+            // Клик в воздухе: не замораживаем падение, приветствие — после
+            // приземления.
+            if (string.Equals(dragStartMode, "fall", StringComparison.Ordinal))
+            {
+                pendingGreet = true;
+                mode = "fall";
+                string fallAnim = string.Equals(dragStartAnim, "jump",
+                    StringComparison.Ordinal) ? "jump" : "fall";
+                SetAnim(fallAnim);
+                DebugLog("click in air: fall, greet after landing");
+                Present(Now);
+                return;
+            }
+
+            // Клик на стене или потолке: отпускаем поверхность и падаем,
+            // приветствие — после приземления.
+            bool clinging = !onFloor && (y <= tolerance ||
+                x <= tolerance || x + width >= work.Width - tolerance);
+            if (clinging)
+            {
+                pendingGreet = true;
+                mode = "fall";
+                SetAnim("fall");
+                flyVx = 0;
+                flyVy = 0;
+                bounced = false;
+                DebugLog("click on surface: drop, greet after landing");
+                Present(Now);
+                return;
+            }
+
+            // На всякий случай: если питомец оказался в воздухе не в режиме
+            // падения, тоже сначала падаем, а не зависаем с приветствием.
+            if (!onFloor)
+            {
+                pendingGreet = true;
+                StartFall(Now);
+                Present(Now);
+                return;
+            }
+
+            Greet();
         }
 
         private void GrabWall(int side, double now)
