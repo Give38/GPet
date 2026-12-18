@@ -882,10 +882,9 @@ namespace TaskbarCompanion
             else if (leg.Kind == "land")
             {
                 AnimClip clip = profile.Get("fall");
-                int frames = clip != null && clip.Count > 1
-                    ? clip.Count - 1
-                    : 0;
-                duration = frames * LandingFrameMs;
+                duration = clip != null
+                    ? clip.LandingDurationMs(LandingFrameMs)
+                    : 0.0;
             }
             else
             {
@@ -1875,10 +1874,23 @@ namespace TaskbarCompanion
             }
             if (roll < 0.20 && (atLeft || atRight))
             {
-                // С края окна иногда спрыгиваем вниз.
-                DetachWindow(false);
-                StartFall(now);
-                return;
+                // С края окна иногда спрыгиваем вниз: сдвигаемся за край,
+                // иначе падение тут же приземлится обратно на это же окно.
+                double localLeft = attachedBounds.Left - work.Left;
+                double localRight = attachedBounds.Right - work.Left;
+                double jumpX = atLeft ? localLeft - width : localRight;
+                double maxLocalX = Math.Max(0, work.Width - width);
+                if (jumpX < 0) jumpX = 0;
+                if (jumpX > maxLocalX) jumpX = maxLocalX;
+                double overlap = Math.Min(jumpX + width, localRight) -
+                                 Math.Max(jumpX, localLeft);
+                if (overlap <= 0.5)
+                {
+                    x = jumpX;
+                    DetachWindow(false);
+                    StartFall(now);
+                    return;
+                }
             }
             Walk(now);
         }
@@ -1899,6 +1911,8 @@ namespace TaskbarCompanion
             for (int i = 0; i < windowPlatforms.Count; i++)
             {
                 WindowPlatform win = windowPlatforms[i];
+                if (!IsWindowUsable(win.Hwnd))
+                    continue;
                 Rectangle r = win.Bounds;
                 if (r.Top >= petTop - 10.0 * scale)
                     continue;
@@ -2041,6 +2055,8 @@ namespace TaskbarCompanion
             for (int i = 0; i < windowPlatforms.Count; i++)
             {
                 WindowPlatform win = windowPlatforms[i];
+                if (!IsWindowUsable(win.Hwnd))
+                    continue;
                 Rectangle r = win.Bounds;
                 if (prevBottom > r.Top + 1 || newBottom < r.Top)
                     continue;
@@ -2084,6 +2100,8 @@ namespace TaskbarCompanion
             for (int i = 0; i < windowPlatforms.Count; i++)
             {
                 WindowPlatform win = windowPlatforms[i];
+                if (!IsWindowUsable(win.Hwnd))
+                    continue;
                 Rectangle r = win.Bounds;
                 int overlap = Math.Min(ScreenX + width, r.Right) -
                               Math.Max(ScreenX, r.Left);
@@ -2185,8 +2203,8 @@ namespace TaskbarCompanion
                     else if (mode == "land")
                     {
                         AnimClip fallClip = profile.Get("fall");
-                        double landDuration = fallClip != null && fallClip.Count > 1
-                            ? (fallClip.Count - 1) * LandingFrameMs
+                        double landDuration = fallClip != null
+                            ? fallClip.LandingDurationMs(LandingFrameMs)
                             : 0.0;
                         if (now - animStart >= landDuration)
                             SetStand();
@@ -2515,7 +2533,11 @@ namespace TaskbarCompanion
         private void Sit(double now)
         {
             AnimClip clip = profile.Get("sit");
-            double animMs = clip != null ? Math.Max(100.0, clip.Count * 100.0) : 100.0;
+            double animMs = clip != null
+                ? (clip.FrameMs != null && clip.FrameMs.Length == clip.Count
+                    ? Math.Max(100.0, clip.DurationMs)
+                    : Math.Max(100.0, clip.Count * 100.0))
+                : 100.0;
 
             DebugLog("sit: " + Math.Round(animMs) + " ms animation + 5 s hold");
             mode = "sit";
@@ -2595,10 +2617,12 @@ namespace TaskbarCompanion
                 return 0;
 
             int count = clip.Count;
-            double duration = clip.DurationMs > 1 ? clip.DurationMs : 1000.0;
             double t = Now - animStart;
             if (t < 0) t = 0;
+            if (clip.FrameMs != null && clip.FrameMs.Length == count)
+                return clip.FrameAt(t, true);
 
+            double duration = clip.DurationMs > 1 ? clip.DurationMs : 1000.0;
             double pos = t * count / duration;
             return ((int)Math.Floor(pos)) % count;
         }
@@ -2989,23 +3013,22 @@ namespace TaskbarCompanion
             }
             else if (mode == "drag")
             {
-                frame = 0;
+                frame = clip.FrameMs != null && clip.FrameMs.Length == count
+                    ? clip.FrameAt(t, true) : 0;
             }
             else if (mode == "land")
             {
-                int landingFrames = Math.Max(1, count - 1);
-                double landDuration = landingFrames * LandingFrameMs;
-                double landPos = t / landDuration;
-                if (landPos >= 1.0)
-                    frame = count - 1;
-                else
-                    frame = 1 + (int)Math.Floor(landPos * landingFrames);
-                if (frame >= count) frame = count - 1;
+                frame = clip.LandingFrameAt(t, LandingFrameMs);
             }
             else if (anim == "fall")
             {
                 // В полёте — только первый кадр.
                 frame = 0;
+            }
+            else if (clip.FrameMs != null && clip.FrameMs.Length == count)
+            {
+                bool loop = mode != "greet" && mode != "sit" && anim != "jump";
+                frame = clip.FrameAt(t, loop);
             }
             else
             {

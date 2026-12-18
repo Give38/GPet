@@ -107,7 +107,7 @@ namespace TaskbarCompanion
                     if (!config.AlwaysOnTop)
                         config.GameMode = false;
 
-                    config.Profile = profile.Dir;
+                    config.Profile = string.IsNullOrEmpty(profile.RootDir) ? profile.Dir : profile.RootDir;
                     config.Pet = profile.FileName;
                     try
                     {
@@ -401,7 +401,7 @@ namespace TaskbarCompanion
             menu.Items.Add(modelHeader);
 
             ToolStripMenuItem models = new ToolStripMenuItem("Модель компаньона");
-            List<ProfileEntry> entries = PetProfile.Discover(profile.Dir);
+            List<ProfileEntry> entries = PetProfile.Discover(string.IsNullOrEmpty(profile.RootDir) ? profile.Dir : profile.RootDir);
             for (int i = 0; i < entries.Count; i++)
             {
                 ProfileEntry entry = entries[i];
@@ -503,7 +503,7 @@ namespace TaskbarCompanion
 
             ToolStripMenuItem openFolder = new ToolStripMenuItem(
                 "Открыть папку моделей");
-            string dir = profile.Dir;
+            string dir = string.IsNullOrEmpty(profile.RootDir) ? profile.Dir : profile.RootDir;
             openFolder.Click += delegate
             {
                 try
@@ -755,7 +755,7 @@ namespace TaskbarCompanion
 
                 tray.Text = TrayText(newProfile.Name);
 
-                config.Profile = newProfile.Dir;
+                config.Profile = string.IsNullOrEmpty(newProfile.RootDir) ? newProfile.Dir : newProfile.RootDir;
                 config.Pet = newProfile.FileName;
                 try
                 {
