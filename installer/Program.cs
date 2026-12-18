@@ -13,7 +13,7 @@ namespace GivePet.Setup
     static class Program
     {
         public const string AppName = "Give Pet";
-        public const string AppVersion = "0.3.2";
+        public const string AppVersion = "0.4.0";
         public const string Publisher = "Give38";
         public const string ExeName = "GPet.exe";
         public const string UninstallerName = "uninstall.exe";

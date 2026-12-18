@@ -13,8 +13,11 @@ namespace TaskbarCompanion
         public const int WS_EX_TOPMOST = 0x00000008;
         public const int WS_EX_NOACTIVATE = 0x08000000;
         public const int WS_EX_NOREDIRECTIONBITMAP = 0x00200000;
+        public const int WS_EX_TRANSPARENT = 0x00000020;
         public const int GWL_EXSTYLE = -20;
         public const int DWMWA_CLOAKED = 14;
+        public const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
+        public const uint GA_ROOT = 2;
 
         public const int WM_PAINT = 0x000F;
         public const int WM_SETICON = 0x0080;
@@ -109,10 +112,29 @@ namespace TaskbarCompanion
         public static extern IntPtr GetTopWindow(IntPtr hWnd);
 
         [DllImport("user32.dll")]
+        public static extern bool ValidateRect(IntPtr hWnd, IntPtr lpRect);
+
+        public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc,
+            IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
         public static extern bool IsWindowVisible(IntPtr hWnd);
 
         [DllImport("user32.dll")]
-        public static extern bool ValidateRect(IntPtr hWnd, IntPtr lpRect);
+        public static extern uint GetWindowThreadProcessId(IntPtr hWnd,
+            out uint processId);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr WindowFromPoint(POINT point);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
 
         [DllImport("user32.dll")]
         public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
@@ -120,6 +142,10 @@ namespace TaskbarCompanion
         [DllImport("dwmapi.dll")]
         public static extern int DwmGetWindowAttribute(IntPtr hWnd, int attr,
             out int value, int size);
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmGetWindowAttribute(IntPtr hWnd, int attr,
+            out RECT value, int size);
 
         [DllImport("user32.dll", SetLastError = true, EntryPoint = "SetWindowPos")]
         public static extern bool SetWindowPosByHandle(IntPtr hWnd,

@@ -143,6 +143,7 @@ namespace TaskbarCompanion
         public bool GameMode = false;
         public bool DragMonitors = true;
         public bool TravelAnimations = true;
+        public bool WindowClimbing = true;
 
         public static string ConfigPath
         {
@@ -175,6 +176,8 @@ namespace TaskbarCompanion
                         config.DragMonitors = JsonUtil.GetBool(root, "dragMonitors", true);
                         config.TravelAnimations = JsonUtil.GetBool(root,
                             "travelAnimations", true);
+                        config.WindowClimbing = JsonUtil.GetBool(root,
+                            "windowClimbing", true);
                         if (config.Scale <= 0) config.Scale = 1.0;
                         if (config.Speed <= 0) config.Speed = 7;
                         if (!string.IsNullOrEmpty(config.Profile))
@@ -212,7 +215,9 @@ namespace TaskbarCompanion
             sb.AppendLine("  \"dragMonitors\": " +
                 (DragMonitors ? "true" : "false") + ",");
             sb.AppendLine("  \"travelAnimations\": " +
-                (TravelAnimations ? "true" : "false"));
+                (TravelAnimations ? "true" : "false") + ",");
+            sb.AppendLine("  \"windowClimbing\": " +
+                (WindowClimbing ? "true" : "false"));
             sb.AppendLine("}");
 
             File.WriteAllText(ConfigPath, sb.ToString(), new UTF8Encoding(false));
@@ -467,6 +472,15 @@ namespace TaskbarCompanion
             game.Click += delegate { ToggleGameMode(); };
             menu.Items.Add(game);
 
+            ToolStripMenuItem interactivity = new ToolStripMenuItem(
+                "Интерактивность");
+            ToolStripMenuItem windowClimbing = new ToolStripMenuItem(
+                "Лазать по окнам");
+            windowClimbing.Checked = config.WindowClimbing;
+            windowClimbing.Click += delegate { ToggleWindowClimbing(); };
+            interactivity.DropDownItems.Add(windowClimbing);
+            menu.Items.Add(interactivity);
+
             ToolStripMenuItem dragMonitors = new ToolStripMenuItem(
                 "Перетаскивание между мониторами");
             dragMonitors.Checked = config.DragMonitors;
@@ -600,6 +614,14 @@ namespace TaskbarCompanion
         private void ToggleDragMonitors()
         {
             config.DragMonitors = !config.DragMonitors;
+            SaveConfig();
+        }
+
+        private void ToggleWindowClimbing()
+        {
+            config.WindowClimbing = !config.WindowClimbing;
+            if (pet != null)
+                pet.ApplyWindowClimbingChange();
             SaveConfig();
         }
 
