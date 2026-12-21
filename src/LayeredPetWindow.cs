@@ -142,6 +142,8 @@ namespace TaskbarCompanion
         private IntPtr climbingWindow = IntPtr.Zero;
         private int climbingStage;
         private bool climbingFromLeft;
+        private IntPtr ignoredLandingWindow = IntPtr.Zero;
+        private double ignoredLandingUntil = -100000.0;
 
         private IntPtr screenDc = IntPtr.Zero;
         private IntPtr memDc = IntPtr.Zero;
@@ -1269,6 +1271,8 @@ namespace TaskbarCompanion
             attachedSurface = "";
             climbingWindow = IntPtr.Zero;
             climbingStage = 0;
+            ignoredLandingWindow = IntPtr.Zero;
+            ignoredLandingUntil = -100000.0;
             windowPlatforms.Clear();
             lastWindowScan = -100000.0;
             lastWindowClimb = -100000.0;
@@ -1622,7 +1626,8 @@ namespace TaskbarCompanion
             {
                 if (hwnd == IntPtr.Zero || hwnd == Handle || hwnd == gameWindow)
                     return true;
-                if (!Native.IsWindowVisible(hwnd) || Native.IsIconic(hwnd))
+                if (!Native.IsWindowVisible(hwnd) || Native.IsIconic(hwnd) ||
+                    Native.IsZoomed(hwnd))
                     return true;
 
                 uint pid;
@@ -1723,10 +1728,13 @@ namespace TaskbarCompanion
                 DetachWindow(true);
                 return false;
             }
-            if (!config.DragMonitors && !rect.IntersectsWith(screenBounds))
+
+            // Развёрнутое на весь экран окно больше не платформа:
+            // питомец падает с него, а не висит над экраном.
+            if (Native.IsZoomed(attachedWindow) ||
+                CoversMonitor(rect, screenBounds))
             {
-                DebugLog("attached window left screen");
-                DetachWindow(true);
+                DetachWindowOffScreen(now, "window maximized/fullscreen");
                 return false;
             }
 
@@ -1747,9 +1755,49 @@ namespace TaskbarCompanion
                 }
                 attachedBounds = rect;
                 SyncAttachedPosition();
+
+                // Если питомец вместе с окном выходит за пределы текущего
+                // экрана, он больше не держится за окно и падает.
+                Rectangle petRect = new Rectangle(ScreenX, ScreenY,
+                    width, height);
+                if (petRect.Left < screenBounds.Left ||
+                    petRect.Top < screenBounds.Top ||
+                    petRect.Right > screenBounds.Right ||
+                    petRect.Bottom > screenBounds.Bottom)
+                {
+                    DetachWindowOffScreen(now, "pet left screen");
+                    return false;
+                }
+
                 lastRedraw = true;
             }
             return true;
+        }
+
+        private void DetachWindowOffScreen(double now, string reason)
+        {
+            IntPtr hwnd = attachedWindow;
+            DebugLog("detach window off-screen: " + reason +
+                " hwnd=" + hwnd + " x=" + ScreenX + " y=" + ScreenY);
+            DetachWindow(false);
+            ignoredLandingWindow = hwnd;
+            ignoredLandingUntil = now + 1500.0;
+
+            // Не даём питомцу упасть за пределами экрана: возвращаем его
+            // в видимую область текущего монитора.
+            double maxLocalX = Math.Max(0, screenBounds.Width - width);
+            double maxLocalY = Math.Max(0, screenBounds.Height - height);
+            double localX = ScreenX - screenBounds.Left;
+            double localY = ScreenY - screenBounds.Top;
+            if (localX < 0) localX = 0;
+            else if (localX > maxLocalX) localX = maxLocalX;
+            if (localY < 0) localY = 0;
+            else if (localY > maxLocalY) localY = maxLocalY;
+            x = localX + screenBounds.Left - work.Left;
+            y = localY + screenBounds.Top - work.Top;
+
+            pendingGreet = false;
+            StartFall(now);
         }
 
         private void SyncAttachedPosition()
@@ -1818,6 +1866,8 @@ namespace TaskbarCompanion
                 attachedSurface = "";
                 climbingWindow = IntPtr.Zero;
                 climbingStage = 0;
+                ignoredLandingWindow = IntPtr.Zero;
+                ignoredLandingUntil = -100000.0;
                 lastWindowScan = -100000.0;
                 lastWindowClimb = -100000.0;
                 if (!dragging && !traveling && mode != "fall" && mode != "land")
@@ -1911,7 +1961,7 @@ namespace TaskbarCompanion
             for (int i = 0; i < windowPlatforms.Count; i++)
             {
                 WindowPlatform win = windowPlatforms[i];
-                if (!IsWindowUsable(win.Hwnd))
+                if (!IsWindowUsable(win.Hwnd) || Native.IsZoomed(win.Hwnd))
                     continue;
                 Rectangle r = win.Bounds;
                 if (r.Top >= petTop - 10.0 * scale)
@@ -1968,6 +2018,7 @@ namespace TaskbarCompanion
 
             if (Math.Abs(x - sideX) > 1.0)
             {
+                direction = sideX >= x ? 1 : -1;
                 BeginMove("walk", "walk", sideX, y, now);
                 if (climbingWindow == IntPtr.Zero)
                     return;
@@ -1999,8 +2050,12 @@ namespace TaskbarCompanion
                 : r.Right - work.Left;
             double targetY = r.Top - work.Top - height;
             x = sideX;
+            // При подъёме по боковой стороне окна спрайт должен быть
+            // повёрнут лицом к окну: слева — вправо, справа — влево.
+            direction = climbingFromLeft ? 1 : -1;
             DebugLog("window side climb hwnd=" + climbingWindow + " y=" +
-                Math.Round(y) + "->" + Math.Round(targetY));
+                Math.Round(y) + "->" + Math.Round(targetY) + " dir=" +
+                direction);
             if (targetY >= y - 0.5)
             {
                 MountWindowTop(now);
@@ -2055,7 +2110,10 @@ namespace TaskbarCompanion
             for (int i = 0; i < windowPlatforms.Count; i++)
             {
                 WindowPlatform win = windowPlatforms[i];
-                if (!IsWindowUsable(win.Hwnd))
+                if (!IsWindowUsable(win.Hwnd) || Native.IsZoomed(win.Hwnd))
+                    continue;
+                if (win.Hwnd == ignoredLandingWindow &&
+                    now < ignoredLandingUntil)
                     continue;
                 Rectangle r = win.Bounds;
                 if (prevBottom > r.Top + 1 || newBottom < r.Top)
@@ -2100,7 +2158,7 @@ namespace TaskbarCompanion
             for (int i = 0; i < windowPlatforms.Count; i++)
             {
                 WindowPlatform win = windowPlatforms[i];
-                if (!IsWindowUsable(win.Hwnd))
+                if (!IsWindowUsable(win.Hwnd) || Native.IsZoomed(win.Hwnd))
                     continue;
                 Rectangle r = win.Bounds;
                 int overlap = Math.Min(ScreenX + width, r.Right) -
