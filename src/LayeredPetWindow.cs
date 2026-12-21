@@ -142,6 +142,7 @@ namespace TaskbarCompanion
         private IntPtr climbingWindow = IntPtr.Zero;
         private int climbingStage;
         private bool climbingFromLeft;
+        private double lastOcclusionCheck = -100000.0;
         private IntPtr ignoredLandingWindow = IntPtr.Zero;
         private double ignoredLandingUntil = -100000.0;
 
@@ -1273,6 +1274,7 @@ namespace TaskbarCompanion
             climbingStage = 0;
             ignoredLandingWindow = IntPtr.Zero;
             ignoredLandingUntil = -100000.0;
+            lastOcclusionCheck = -100000.0;
             windowPlatforms.Clear();
             lastWindowScan = -100000.0;
             lastWindowClimb = -100000.0;
@@ -1605,13 +1607,34 @@ namespace TaskbarCompanion
         {
             if (attachedWindow != IntPtr.Zero && attachedSurface == "top")
             {
-                minX = attachedBounds.Left - work.Left;
+                minX = attachedBounds.Left - work.Left + MinAttachedOffset();
                 maxX = Math.Max(minX,
-                    attachedBounds.Right - work.Left - width);
+                    attachedBounds.Left - work.Left + MaxAttachedOffset(attachedBounds));
                 return;
             }
             minX = 0;
             maxX = Math.Max(0, work.Width - width);
+        }
+
+        // Предел ходьбы по окну — не край спрайта, а его середина:
+        // питомец может свешиваться с окна наполовину.
+        private double MinAttachedOffset()
+        {
+            return -width / 2.0;
+        }
+
+        private double MaxAttachedOffset(Rectangle windowBounds)
+        {
+            return Math.Max(MinAttachedOffset(),
+                windowBounds.Width - width / 2.0);
+        }
+
+        private void ClampAttachedOffset(Rectangle windowBounds, ref double offset)
+        {
+            double min = MinAttachedOffset();
+            double max = MaxAttachedOffset(windowBounds);
+            if (offset < min) offset = min;
+            if (offset > max) offset = max;
         }
 
         private void RefreshWindowPlatforms()
@@ -1948,9 +1971,7 @@ namespace TaskbarCompanion
             Rectangle r = attachedBounds;
             if (attachedSurface == "top")
             {
-                double maxOffset = Math.Max(0, r.Width - width);
-                if (attachedOffsetX < 0) attachedOffsetX = 0;
-                if (attachedOffsetX > maxOffset) attachedOffsetX = maxOffset;
+                ClampAttachedOffset(r, ref attachedOffsetX);
                 x = r.Left - work.Left + attachedOffsetX;
                 y = r.Top - work.Top - height;
             }
@@ -2009,6 +2030,7 @@ namespace TaskbarCompanion
                 climbingStage = 0;
                 ignoredLandingWindow = IntPtr.Zero;
                 ignoredLandingUntil = -100000.0;
+                lastOcclusionCheck = -100000.0;
                 lastWindowScan = -100000.0;
                 lastWindowClimb = -100000.0;
                 if (!dragging && !traveling && mode != "fall" && mode != "land")
@@ -2037,9 +2059,9 @@ namespace TaskbarCompanion
             }
 
             double tol = 5.0 * scale;
-            double minX = attachedBounds.Left - work.Left;
+            double minX = attachedBounds.Left - work.Left + MinAttachedOffset();
             double maxX = Math.Max(minX,
-                attachedBounds.Right - work.Left - width);
+                attachedBounds.Left - work.Left + MaxAttachedOffset(attachedBounds));
             bool atLeft = x <= minX + tol;
             bool atRight = x >= maxX - tol;
 
@@ -2056,6 +2078,13 @@ namespace TaskbarCompanion
                 direction = -1;
             else if (random.NextDouble() < TurnChance)
                 direction = -direction;
+
+            // С окна тоже можно перебраться на соседнее окно, если
+            // до его боковины действительно можно дотянуться.
+            if (now - lastWindowClimb >= 8000.0 &&
+                random.NextDouble() < 0.22 &&
+                TryStartWindowClimb(now))
+                return;
 
             double roll = random.NextDouble();
             if (roll < 0.10)
@@ -2088,28 +2117,46 @@ namespace TaskbarCompanion
 
         private bool TryStartWindowClimb(double now)
         {
-            if (!config.WindowClimbing || attachedWindow != IntPtr.Zero ||
-                traveling || windowPlatforms.Count == 0)
+            if (!config.WindowClimbing || traveling ||
+                windowPlatforms.Count == 0)
                 return false;
-            if (y + height < work.Height - 6.0 * scale)
+
+            bool onFloor = attachedWindow == IntPtr.Zero &&
+                y + height >= work.Height - 6.0 * scale;
+            bool onWindow = attachedWindow != IntPtr.Zero &&
+                attachedSurface == "top";
+            if (!onFloor && !onWindow)
                 return false;
 
             double petAbsX = ScreenX;
             double petTop = ScreenY;
+            double reachX = Math.Max(width * 1.5, 120.0 * scale);
+            double minSurfaceX;
+            double maxSurfaceX;
+            if (onWindow)
+                GetSurfaceBounds(out minSurfaceX, out maxSurfaceX);
+            else
+            {
+                minSurfaceX = 0;
+                maxSurfaceX = Math.Max(0, work.Width - width);
+            }
+
             WindowPlatform best = null;
             double bestScore = double.MaxValue;
 
             for (int i = 0; i < windowPlatforms.Count; i++)
             {
                 WindowPlatform win = windowPlatforms[i];
+                if (win.Hwnd == attachedWindow)
+                    continue;
                 if (!IsWindowUsable(win.Hwnd) || Native.IsZoomed(win.Hwnd))
                     continue;
                 Rectangle r = win.Bounds;
                 if (r.Top >= petTop - 10.0 * scale)
                     continue;
-                // Окно должно быть достаточно низко, чтобы до него
-                // можно было добраться с пола.
-                if (r.Bottom < work.Bottom - 320.0 * scale)
+                // Боковина окна должна дотягиваться до питомца: окно,
+                // висящее целиком выше его головы, недосягаемо.
+                if (r.Bottom < petTop - 2.0 * scale)
                     continue;
                 if (r.Top < work.Top + height + 2)
                     continue;
@@ -2122,8 +2169,15 @@ namespace TaskbarCompanion
                 double localBase = baseAbs - work.Left;
                 if (localBase < -4 || localBase > work.Width - width + 4)
                     continue;
+
+                // С другого окна достаём только до соседней боковины.
+                if (onWindow &&
+                    (localBase < minSurfaceX - reachX ||
+                     localBase > maxSurfaceX + reachX))
+                    continue;
+
                 double dist = Math.Abs(localBase - x);
-                if (dist > 800.0 * scale)
+                if (onFloor && dist > 800.0 * scale)
                     continue;
                 double score = dist + Math.Abs(r.Top - petTop) * 0.35;
                 if (score < bestScore)
@@ -2143,6 +2197,9 @@ namespace TaskbarCompanion
 
         private void BeginWindowClimb(WindowPlatform win, double now)
         {
+            if (attachedWindow != IntPtr.Zero)
+                DetachWindow(false);
+
             Rectangle r = win.Bounds;
             double leftBase = r.Left - work.Left - width;
             double rightBase = r.Right - work.Left;
@@ -2189,7 +2246,10 @@ namespace TaskbarCompanion
             double sideX = climbingFromLeft
                 ? r.Left - work.Left - width
                 : r.Right - work.Left;
-            double targetY = r.Top - work.Top - height;
+            // Забираемся на верхнюю кромку, когда над ней уже показалась
+            // заметная часть спрайта (30 % высоты), а не когда питомец
+            // полностью вылез над окном и висит в воздухе.
+            double targetY = r.Top - work.Top - height * 0.3;
             x = sideX;
             // При подъёме по боковой стороне окна спрайт должен быть
             // повёрнут лицом к окну: слева — вправо, справа — влево.
@@ -2222,9 +2282,7 @@ namespace TaskbarCompanion
             }
 
             double local = x - (r.Left - work.Left);
-            double maxOffset = Math.Max(0, r.Width - width);
-            if (local < 0) local = 0;
-            if (local > maxOffset) local = maxOffset;
+            ClampAttachedOffset(r, ref local);
 
             attachedWindow = hwnd;
             attachedSurface = "top";
@@ -2265,9 +2323,7 @@ namespace TaskbarCompanion
                     continue;
 
                 double local = x - (r.Left - work.Left);
-                double maxOffset = Math.Max(0, r.Width - width);
-                if (local < 0) local = 0;
-                if (local > maxOffset) local = maxOffset;
+                ClampAttachedOffset(r, ref local);
 
                 attachedWindow = win.Hwnd;
                 attachedSurface = "top";
@@ -2324,9 +2380,7 @@ namespace TaskbarCompanion
                 GetVisibleWindowRect(best.Hwnd, out current))
                 br = current;
             double local = x - (br.Left - work.Left);
-            double maxOffset = Math.Max(0, br.Width - width);
-            if (local < 0) local = 0;
-            if (local > maxOffset) local = maxOffset;
+            ClampAttachedOffset(br, ref local);
 
             attachedWindow = best.Hwnd;
             attachedSurface = "top";
@@ -2342,6 +2396,196 @@ namespace TaskbarCompanion
                 Math.Round(x) + " y=" + Math.Round(y));
             lastRedraw = true;
             return true;
+        }
+
+        private void CheckAttachedWindowOcclusion(double now)
+        {
+            if (attachedWindow == IntPtr.Zero)
+                return;
+
+            Rectangle pet = new Rectangle(ScreenX, ScreenY, width, height);
+            IntPtr hwnd = Native.GetTopWindow(IntPtr.Zero);
+            int guard = 0;
+            while (hwnd != IntPtr.Zero && guard++ < 4096)
+            {
+                if (hwnd == attachedWindow)
+                    return;
+                if (IsOcclusionCandidate(hwnd))
+                {
+                    Rectangle r;
+                    if (GetVisibleWindowRect(hwnd, out r) &&
+                        TryHandleOcclusion(hwnd, r, pet, now))
+                        return;
+                }
+                hwnd = Native.GetWindow(hwnd, Native.GW_HWNDNEXT);
+            }
+        }
+
+        private bool IsOcclusionCandidate(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero || hwnd == Handle || hwnd == gameWindow)
+                return false;
+            if (!Native.IsWindowVisible(hwnd) || Native.IsIconic(hwnd))
+                return false;
+
+            uint selfPid;
+            Native.GetWindowThreadProcessId(Handle, out selfPid);
+            uint pid;
+            Native.GetWindowThreadProcessId(hwnd, out pid);
+            if (pid == selfPid)
+                return false;
+
+            int exStyle = Native.GetWindowLong(hwnd, Native.GWL_EXSTYLE);
+            if ((exStyle & (Native.WS_EX_TOOLWINDOW |
+                            Native.WS_EX_NOACTIVATE |
+                            Native.WS_EX_TRANSPARENT)) != 0)
+                return false;
+
+            int cloaked;
+            if (Native.DwmGetWindowAttribute(hwnd, Native.DWMWA_CLOAKED,
+                    out cloaked, 4) == 0 && cloaked != 0)
+                return false;
+
+            return !IsShellClass(ClassNameOf(hwnd));
+        }
+
+        private bool TryHandleOcclusion(IntPtr hwnd, Rectangle w,
+            Rectangle pet, double now)
+        {
+            int overlapX = Math.Min(pet.Right, w.Right) -
+                           Math.Max(pet.Left, w.Left);
+            if (overlapX <= 0)
+                return false;
+
+            bool vertical = w.Top < pet.Bottom && w.Bottom > pet.Top;
+            double stepReach = Math.Max(24.0 * scale, height * 0.35);
+            bool belowNear = !vertical &&
+                w.Top >= pet.Bottom - 2.0 * scale &&
+                w.Top <= pet.Bottom + stepReach;
+            if (belowNear)
+            {
+                if (overlapX >= Math.Min(width, w.Width) * 0.5 &&
+                    StepOntoWindow(hwnd, w, now))
+                    return true;
+                return false;
+            }
+            if (!vertical)
+                return false;
+
+            double tol = 2.0 * scale;
+            bool leftEdgeInside = w.Left > pet.Left + tol &&
+                                  w.Left < pet.Right - tol;
+            bool rightEdgeInside = w.Right > pet.Left + tol &&
+                                   w.Right < pet.Right - tol;
+            if (leftEdgeInside || rightEdgeInside)
+            {
+                bool shiftRight;
+                if (leftEdgeInside && !rightEdgeInside)
+                    shiftRight = false; // окно наезжает справа — уходим влево
+                else if (rightEdgeInside && !leftEdgeInside)
+                    shiftRight = true; // окно наезжает слева — уходим вправо
+                else
+                {
+                    double minX;
+                    double maxX;
+                    GetSurfaceBounds(out minX, out maxX);
+                    double rightTarget = w.Right - work.Left + 1.0;
+                    double leftTarget = w.Left - work.Left - width - 1.0;
+                    bool canRight = rightTarget <= maxX + 0.5;
+                    bool canLeft = leftTarget >= minX - 0.5;
+                    if (!canRight && !canLeft)
+                    {
+                        OcclusionDrop(hwnd, now);
+                        return true;
+                    }
+                    shiftRight = canRight &&
+                        (!canLeft || (maxX - x) >= (x - minX));
+                }
+                ShiftFromOccluder(hwnd, w, shiftRight, now);
+                return true;
+            }
+
+            // Окно накрыло питомца по всей ширине: сверху — падаем,
+            // снизу — переступаем на его верхнюю кромку.
+            if (w.Top <= pet.Top + height * 0.5)
+            {
+                OcclusionDrop(hwnd, now);
+                return true;
+            }
+            return StepOntoWindow(hwnd, w, now);
+        }
+
+        private void ShiftFromOccluder(IntPtr hwnd, Rectangle w,
+            bool shiftRight, double now)
+        {
+            double minX;
+            double maxX;
+            GetSurfaceBounds(out minX, out maxX);
+            double targetX = shiftRight
+                ? w.Right - work.Left + 1.0
+                : w.Left - work.Left - width - 1.0;
+            if (targetX < minX) targetX = minX;
+            if (targetX > maxX) targetX = maxX;
+            x = targetX;
+            attachedOffsetX = x - (attachedBounds.Left - work.Left);
+            direction = shiftRight ? 1 : -1;
+            if (mode == "walk" || mode == "crawl" || mode == "climb")
+            {
+                mode = "stand";
+                SetAnim("stand");
+                nextDecision = now + 800.0 + random.Next(0, 700);
+            }
+            lastRedraw = true;
+            DebugLog("window occlusion shift " +
+                (shiftRight ? "right" : "left") + " x=" + Math.Round(x) +
+                " by=" + hwnd);
+
+            Rectangle pet = new Rectangle(ScreenX, ScreenY, width, height);
+            int overlapX = Math.Min(pet.Right, w.Right) -
+                           Math.Max(pet.Left, w.Left);
+            bool vertical = w.Top < pet.Bottom && w.Bottom > pet.Top;
+            if (vertical && overlapX > 1)
+                OcclusionDrop(hwnd, now);
+        }
+
+        private bool StepOntoWindow(IntPtr hwnd, Rectangle r, double now)
+        {
+            if (!IsWindowUsable(hwnd) || Native.IsZoomed(hwnd))
+                return false;
+            if (r.Top < work.Top + height + 2)
+                return false;
+
+            double local = x - (r.Left - work.Left);
+            ClampAttachedOffset(r, ref local);
+            IntPtr old = attachedWindow;
+            attachedWindow = hwnd;
+            attachedSurface = "top";
+            attachedBounds = r;
+            attachedOffsetX = local;
+            attachedOffsetY = 0;
+            SyncAttachedPosition();
+            pendingGreet = false;
+            mode = "stand";
+            SetAnim("stand");
+            nextDecision = now + 1000.0 + random.Next(0, 800);
+            lastRedraw = true;
+            DebugLog("window occlusion step onto hwnd=" + hwnd +
+                " old=" + old + " x=" + Math.Round(x) + " y=" +
+                Math.Round(y));
+            return true;
+        }
+
+        private void OcclusionDrop(IntPtr occluder, double now)
+        {
+            IntPtr hwnd = attachedWindow;
+            DebugLog("window occluded from above hwnd=" + hwnd +
+                " by=" + occluder);
+            DetachWindow(false);
+            ignoredLandingWindow = hwnd;
+            ignoredLandingUntil = now + 1500.0;
+            pendingGreet = false;
+            StartFall(now);
+            lastRedraw = true;
         }
 
         private void OnTick(object sender, EventArgs e)
@@ -2393,6 +2637,12 @@ namespace TaskbarCompanion
                     }
                     if (attachedWindow != IntPtr.Zero && !traveling)
                         FollowAttachedWindow(now);
+                    if (attachedWindow != IntPtr.Zero && !traveling &&
+                        now - lastOcclusionCheck >= 100.0)
+                    {
+                        lastOcclusionCheck = now;
+                        CheckAttachedWindowOcclusion(now);
+                    }
                     if (traveling)
                         UpdateTravel(now);
                     else if (mode == "walk" || mode == "climb" || mode == "crawl")
