@@ -1544,8 +1544,8 @@ namespace TaskbarCompanion
             {
                 // Питомец стоит на окне: его позиция привязана к окну,
                 // а не к рабочей области экрана.
-                double dx = work.Left - oldWork.Left;
-                double dy = work.Top - oldWork.Top;
+                double dx = oldWork.Left - work.Left;
+                double dy = oldWork.Top - work.Top;
                 if (mode == "walk" || mode == "climb" || mode == "crawl")
                 {
                     moveX0 += dx;
@@ -1755,23 +1755,164 @@ namespace TaskbarCompanion
                 }
                 attachedBounds = rect;
                 SyncAttachedPosition();
+            }
 
-                // Если питомец вместе с окном выходит за пределы текущего
-                // экрана, он больше не держится за окно и падает.
-                Rectangle petRect = new Rectangle(ScreenX, ScreenY,
-                    width, height);
-                if (petRect.Left < screenBounds.Left ||
-                    petRect.Top < screenBounds.Top ||
-                    petRect.Right > screenBounds.Right ||
-                    petRect.Bottom > screenBounds.Bottom)
+            // Если питомец вместе с окном выходит за пределы экрана,
+            // он падает с окна. При включённом «Переезжать с окном на
+            // другой монитор» он переходит на соседний монитор, а падает
+            // только когда оказывается за пределами всех мониторов.
+            Rectangle petRect = new Rectangle(ScreenX, ScreenY,
+                width, height);
+            if (!ContainsRect(screenBounds, petRect))
+            {
+                Screen target = null;
+                if (config.FollowWindowMonitors)
+                {
+                    target = FindScreenContainingCenter(petRect);
+                    if (target == null || !IsRectCoveredByScreens(petRect))
+                    {
+                        DetachWindowOffScreen(now, "pet off-screen");
+                        return false;
+                    }
+                    if (target.Bounds == screenBounds)
+                        target = null;
+                }
+                else
                 {
                     DetachWindowOffScreen(now, "pet left screen");
                     return false;
                 }
 
+                if (target != null)
+                {
+                    SwitchScreenForAttachedWindow(target, now);
+                    petRect = new Rectangle(ScreenX, ScreenY, width, height);
+                    if (!IsRectCoveredByScreens(petRect))
+                    {
+                        DetachWindowOffScreen(now, "pet off-screen");
+                        return false;
+                    }
+                }
+            }
+
+            if (moved || resized)
                 lastRedraw = true;
+            return true;
+        }
+
+        private static bool ContainsRect(Rectangle outer, Rectangle inner)
+        {
+            return inner.Left >= outer.Left && inner.Top >= outer.Top &&
+                   inner.Right <= outer.Right && inner.Bottom <= outer.Bottom;
+        }
+
+        private static Screen FindScreenContainingCenter(Rectangle rect)
+        {
+            Point center = new Point(rect.Left + rect.Width / 2,
+                rect.Top + rect.Height / 2);
+            Screen[] screens = Screen.AllScreens;
+            for (int i = 0; i < screens.Length; i++)
+            {
+                if (screens[i].Bounds.Contains(center))
+                    return screens[i];
+            }
+            return null;
+        }
+
+        private static bool IsRectCoveredByScreens(Rectangle rect)
+        {
+            if (rect.Width <= 0 || rect.Height <= 0)
+                return true;
+
+            Screen[] screens = Screen.AllScreens;
+            List<int> xs = new List<int>();
+            xs.Add(rect.Left);
+            xs.Add(rect.Right);
+            for (int i = 0; i < screens.Length; i++)
+            {
+                Rectangle b = screens[i].Bounds;
+                if (b.Right <= rect.Left || b.Left >= rect.Right)
+                    continue;
+                if (b.Left > rect.Left && b.Left < rect.Right)
+                    xs.Add(b.Left);
+                if (b.Right > rect.Left && b.Right < rect.Right)
+                    xs.Add(b.Right);
+            }
+            xs.Sort();
+
+            for (int k = 0; k + 1 < xs.Count; k++)
+            {
+                int x0 = xs[k];
+                int x1 = xs[k + 1];
+                if (x1 <= x0)
+                    continue;
+                List<Rectangle> bands = new List<Rectangle>();
+                for (int i = 0; i < screens.Length; i++)
+                {
+                    Rectangle b = screens[i].Bounds;
+                    if (b.Left <= x0 && b.Right >= x1 &&
+                        b.Bottom > rect.Top && b.Top < rect.Bottom)
+                        bands.Add(b);
+                }
+                if (!IsVerticalRangeCovered(bands, rect.Top, rect.Bottom))
+                    return false;
             }
             return true;
+        }
+
+        private static bool IsVerticalRangeCovered(List<Rectangle> bands,
+            int top, int bottom)
+        {
+            int cursor = top;
+            while (cursor < bottom)
+            {
+                int best = cursor;
+                for (int i = 0; i < bands.Count; i++)
+                {
+                    Rectangle b = bands[i];
+                    if (b.Top <= cursor && b.Bottom > best)
+                        best = b.Bottom;
+                }
+                if (best == cursor)
+                    return false;
+                cursor = best;
+            }
+            return true;
+        }
+
+        private void SwitchScreenForAttachedWindow(Screen screen, double now)
+        {
+            Screen[] screens = Screen.AllScreens;
+            int index = IndexOfScreen(screens, screen.DeviceName);
+            Rectangle oldWork = work;
+            currentScreen = screen;
+            screenBounds = screen.Bounds;
+            work = AreaOf(screen);
+
+            double dx = oldWork.Left - work.Left;
+            double dy = oldWork.Top - work.Top;
+            if (mode == "walk" || mode == "climb" || mode == "crawl")
+            {
+                moveX0 += dx;
+                moveX1 += dx;
+                moveY0 += dy;
+                moveY1 += dy;
+            }
+            SyncAttachedPosition();
+
+            bool configChanged = false;
+            if (index >= 0 && index != config.Screen)
+            {
+                config.Screen = index;
+                configChanged = true;
+            }
+            if (configChanged)
+                SaveConfigQuietly();
+            lastWorkCheck = now;
+            lastWindowScan = -100000.0;
+            lastRedraw = true;
+            DebugLog("follow window screen " + index + " x=" + ScreenX +
+                " y=" + ScreenY);
         }
 
         private void DetachWindowOffScreen(double now, string reason)

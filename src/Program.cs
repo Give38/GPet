@@ -144,6 +144,7 @@ namespace TaskbarCompanion
         public bool DragMonitors = true;
         public bool TravelAnimations = true;
         public bool WindowClimbing = true;
+        public bool FollowWindowMonitors = false;
 
         public static string ConfigPath
         {
@@ -178,6 +179,8 @@ namespace TaskbarCompanion
                             "travelAnimations", true);
                         config.WindowClimbing = JsonUtil.GetBool(root,
                             "windowClimbing", true);
+                        config.FollowWindowMonitors = JsonUtil.GetBool(root,
+                            "followWindowMonitors", false);
                         if (config.Scale <= 0) config.Scale = 1.0;
                         if (config.Speed <= 0) config.Speed = 7;
                         if (!string.IsNullOrEmpty(config.Profile))
@@ -217,7 +220,9 @@ namespace TaskbarCompanion
             sb.AppendLine("  \"travelAnimations\": " +
                 (TravelAnimations ? "true" : "false") + ",");
             sb.AppendLine("  \"windowClimbing\": " +
-                (WindowClimbing ? "true" : "false"));
+                (WindowClimbing ? "true" : "false") + ",");
+            sb.AppendLine("  \"followWindowMonitors\": " +
+                (FollowWindowMonitors ? "true" : "false"));
             sb.AppendLine("}");
 
             File.WriteAllText(ConfigPath, sb.ToString(), new UTF8Encoding(false));
@@ -479,6 +484,12 @@ namespace TaskbarCompanion
             windowClimbing.Checked = config.WindowClimbing;
             windowClimbing.Click += delegate { ToggleWindowClimbing(); };
             interactivity.DropDownItems.Add(windowClimbing);
+
+            ToolStripMenuItem followWindowMonitors = new ToolStripMenuItem(
+                "Переезжать с окном на другой монитор");
+            followWindowMonitors.Checked = config.FollowWindowMonitors;
+            followWindowMonitors.Click += delegate { ToggleFollowWindowMonitors(); };
+            interactivity.DropDownItems.Add(followWindowMonitors);
             menu.Items.Add(interactivity);
 
             ToolStripMenuItem dragMonitors = new ToolStripMenuItem(
@@ -622,6 +633,12 @@ namespace TaskbarCompanion
             config.WindowClimbing = !config.WindowClimbing;
             if (pet != null)
                 pet.ApplyWindowClimbingChange();
+            SaveConfig();
+        }
+
+        private void ToggleFollowWindowMonitors()
+        {
+            config.FollowWindowMonitors = !config.FollowWindowMonitors;
             SaveConfig();
         }
 
